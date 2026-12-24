@@ -197,6 +197,9 @@ struct RootView: View {
             case .atlas:
                 AtlasView(model: model)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+            case .canvas:
+                CanvasView(model: model)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             case .agent:
                 AgentScreen(model: model)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -606,6 +609,7 @@ struct NavBar: View {
                 model.showViewOnly()
             },
             screenTab(.atlas),
+            screenTab(.canvas),
         ] + (model.agentTabOffered ? [screenTab(.agent)] : [])
     }
 
@@ -628,6 +632,8 @@ struct NavBar: View {
             String(localized: "Edit: the project itself")
         case .atlas:
             String(localized: "Atlas: the project as a graph — what each asset is made from and goes into, generations set up as nodes")
+        case .canvas:
+            String(localized: "Canvas: a freeform board for arranging assets and wiring generations together")
         case .agent:
             String(localized: "Agent: ask Valtz's agent, which works on the project with its tools, step by step")
         case .trainer:

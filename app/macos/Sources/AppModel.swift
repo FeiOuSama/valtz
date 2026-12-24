@@ -121,6 +121,32 @@ final class AppModel: TuningHost {
     /// (atlasDrag).
     @ObservationIgnored var atlasDragFrom: CGPoint?
 
+    // Canvas (Views/CanvasView): a freeform workbench over the project's
+    // assets and generate_nodes. Positions and manual edges are view
+    // state; generation data stays in the core.
+    var canvasNodes: [CanvasNode] = []
+    var canvasManualEdges: [CanvasEdge] = []
+    var canvasGenerateNodes: [GenerateNodeDTO] = []
+    var canvasVisibility = CanvasVisibilityState()
+    var canvasZoom: CGFloat = 1
+    var canvasOffset: CGPoint = .zero
+    var canvasSelected: Set<String> = []
+    var canvasInspectorOpen = false
+    var canvasConnecting: CanvasConnectionDraft?
+    var canvasViewportSize: CGSize = .zero
+    @ObservationIgnored var canvasLoadedProject: String?
+    @ObservationIgnored var canvasSuspended = false
+    @ObservationIgnored var canvasGenerationPositions: [String: CGPoint] = [:]
+    /// Manual edges detached while their generation endpoint is absent.
+    /// Kept only for an in-session redo; never serialized while detached.
+    @ObservationIgnored var canvasDetachedManualEdges: [CanvasEdge] = []
+    /// The last canvas dictionary written or loaded by this project. It
+    /// distinguishes an external Core view-state write from local edits
+    /// that have not been persisted yet.
+    @ObservationIgnored var canvasPersistedState: [String: Any]?
+    @ObservationIgnored var canvasReloadGeneration: UInt64 = 0
+    @ObservationIgnored var canvasReloadTask: Task<Void, Never>?
+
     /// VIEW ONLY (DESIGN §10a): the editor as a viewer -- the ☰ column's
     /// eye, or Tab where nothing in the window takes keys. The stage
     /// alone: the prompt or the timeline, the cards over them, the panels

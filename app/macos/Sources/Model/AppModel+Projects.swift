@@ -47,6 +47,7 @@ extension AppModel {
         // The Gen screen is the editor's own: left for any tab but its.
         leaveGen()
         if s != .atlas { leaveAtlas() }
+        if was == .canvas && s != .canvas { leaveCanvas() }
         // The screen first, the box's target after: switching the target
         // lays the text views out at once -- a pass in which the views read
         // the screen; read before it changed, the navigation bar kept
@@ -55,12 +56,14 @@ extension AppModel {
         if let kept { enterAgentScreen(kept: kept) }
         if was == .agent && s != .agent { leaveAgentScreen() }
         if s == .atlas { reloadAtlas(force: true) }
+        if s == .canvas { loadCanvas() }
         if s == .trainer { trainer.reload() }
     }
 
     /// The navigation bar's View tab: the editor, view-only.
     func showViewOnly() {
         let was = screen
+        if was == .canvas { leaveCanvas() }
         leaveGen()
         leaveAtlas()
         withAnimation(Self.motion) { screen = .editor }
@@ -435,6 +438,7 @@ extension AppModel {
         reloadHistory()
         reloadOutput()
         if screen == .atlas { reloadAtlas() }
+        if screen == .canvas { reloadCanvasGenerateNodes() }
         // A picture to edit adjusted before its import finished: record
         // it now that it is an asset.
         if adjustsBase, let url = stageBaseURL,

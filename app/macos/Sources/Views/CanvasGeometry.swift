@@ -1,0 +1,241 @@
+import CoreGraphics
+
+/// Pure coordinate conversions for the infinite canvas.
+enum CanvasGeometry {
+    static func screenPoint(world: CGPoint, zoom: CGFloat, offset: CGPoint) -> CGPoint {
+        CGPoint(x: world.x * zoom + offset.x,
+                y: world.y * zoom + offset.y)
+    }
+
+    static func worldPoint(screen: CGPoint, zoom: CGFloat, offset: CGPoint) -> CGPoint {
+        let safeZoom = max(0.1, zoom)
+        return CGPoint(x: (screen.x - offset.x) / safeZoom,
+                       y: (screen.y - offset.y) / safeZoom)
+    }
+
+    static func connectionStart(position: CGPoint, size: CGSize,
+                                zoom: CGFloat, offset: CGPoint) -> CGPoint {
+        let origin = screenPoint(world: position, zoom: zoom, offset: offset)
+        return CGPoint(x: origin.x + size.width * zoom,
+                       y: origin.y + size.height * zoom / 2)
+    }
+
+    /// Find a free canvas position, preferring the current viewport. The
+    /// fixed candidates keep the usual layout compact; if they are all
+    /// occupied, expand a grid instead of repeatedly returning one point.
+    static func freeSpot(near world: CGPoint, size: CGSize,
+                         occupied: [CGRect], viewport: CGRect? = nil) -> CGPoint {
+        let offsets: [CGPoint] = [
+            CGPoint(x: 0, y: 0),
+            CGPoint(x: 360, y: 0),
+            CGPoint(x: -360, y: 0),
+            CGPoint(x: 0, y: 240),
+            CGPoint(x: 0, y: -240),
+            CGPoint(x: 360, y: 240),
+            CGPoint(x: -360, y: 240),
+            CGPoint(x: 360, y: -240),
+            CGPoint(x: -360, y: -240),
+            CGPoint(x: 720, y: 0),
+            CGPoint(x: -720, y: 0),
+            CGPoint(x: 0, y: 480),
+            CGPoint(x: 0, y: -480),
+        ]
+
+        func overlaps(_ candidate: CGPoint) -> Bool {
+            let rect = CGRect(origin: candidate, size: size)
+                .insetBy(dx: -16, dy: -16)
+            return occupied.contains { rect.intersects($0) }
+        }
+
+        func candidate(_ offset: CGPoint) -> CGPoint {
+            CGPoint(x: world.x + offset.x, y: world.y + offset.y)
+        }
+
+        for offset in offsets {
+            let point = candidate(offset)
+            let inside = viewport.map {
+                $0.contains(CGRect(origin: point, size: size))
+            } ?? true
+            if inside && !overlaps(point) { return point }
+        }
+
+        // The fixed offsets are only a compact-layout hint. Before allowing
+        // an off-screen fallback, look for a free rectangle in the viewport
+        // itself, including positions aligned with its edges.
+        if let viewport {
+            let minX = viewport.minX
+            let maxX = viewport.maxX - size.width
+            let minY = viewport.minY
+            let maxY = viewport.maxY - size.height
+            let usableWidth = maxX - minX
+            let usableHeight = maxY - minY
+            if minX <= maxX && minY <= maxY,
+               usableWidth.isFinite, usableHeight.isFinite {
+                let stepX = max(1, size.width + 32)
+                let stepY = max(1, size.height + 32)
+                let columnCount = floor(usableWidth / stepX)
+                let rowCount = floor(usableHeight / stepY)
+                // Bound the number of candidates without giving up on large
+                // viewports: increase the grid spacing to span the full
+                // usable rectangle instead of skipping the search.
+                if columnCount.isFinite, rowCount.isFinite,
+                   columnCount >= 0, rowCount >= 0 {
+                    let maxIntervals = 63
+                    let columns = Int(min(columnCount, CGFloat(maxIntervals)))
+                    let rows = Int(min(rowCount, CGFloat(maxIntervals)))
+                    let gridStepX = columns > 0 && columnCount > CGFloat(columns)
+                        ? usableWidth / CGFloat(columns) : stepX
+                    let gridStepY = rows > 0 && rowCount > CGFloat(rows)
+                        ? usableHeight / CGFloat(rows) : stepY
+                    var candidates: [CGPoint] = []
+                    for row in 0...rows {
+                        for column in 0...columns {
+                            candidates.append(CGPoint(
+                                x: minX + CGFloat(column) * gridStepX,
+                                y: minY + CGFloat(row) * gridStepY))
+                        }
+                    }
+                    for x in [minX, maxX] {
+                        for y in [minY, maxY] {
+                            candidates.append(CGPoint(x: x, y: y))
+                        }
+                    }
+                    candidates.sort { lhs, rhs in
+                        let lhsDistance = (lhs.x - world.x) * (lhs.x - world.x)
+                            + (lhs.y - world.y) * (lhs.y - world.y)
+                        let rhsDistance = (rhs.x - world.x) * (rhs.x - world.x)
+                            + (rhs.y - world.y) * (rhs.y - world.y)
+                        if lhsDistance == rhsDistance {
+                            if lhs.x == rhs.x { return lhs.y < rhs.y }
+                            return lhs.x < rhs.x
+                        }
+                        return lhsDistance < rhsDistance
+                    }
+                    for point in candidates where !overlaps(point) {
+                        return point
+                    }
+                }
+
+                // Sampling is only a fast path: occupied rectangles can leave
+                // a gap between any two sampled rows or columns. Search the
+                // arrangement formed by their edges before going off-screen.
+                func arrangementCoordinates(_ values: [CGFloat],
+                                            minimum: CGFloat,
+                                            maximum: CGFloat) -> [CGFloat] {
+                    let sorted = values.filter {
+                        $0.isFinite && $0 >= minimum && $0 <= maximum
+                    }.sorted()
+                    var unique: [CGFloat] = []
+                    for value in sorted where unique.last != value {
+                        unique.append(value)
+                    }
+                    var result = unique
+                    for (lower, upper) in zip(unique, unique.dropFirst()) {
+                        let middle = lower + (upper - lower) / 2
+                        if middle > lower && middle < upper {
+                            result.append(middle)
+                        }
+                    }
+                    return result.sorted()
+                }
+
+                var criticalX: [CGFloat] = [minX, maxX]
+                for rect in occupied {
+                    criticalX.append(rect.minX - size.width - 16)
+                    criticalX.append(rect.maxX + 16)
+                }
+                let exactX = arrangementCoordinates(
+                    criticalX, minimum: minX, maximum: maxX)
+                var exactCandidates: [CGPoint] = []
+                for x in exactX {
+                    // At a fixed x, only these rectangles can overlap the
+                    // candidate. Their forbidden y intervals are open: touching
+                    // an edge is not an intersection in CoreGraphics.
+                    var intervals: [(lower: CGFloat, upper: CGFloat)] = []
+                    for rect in occupied {
+                        let lowerX = rect.minX - size.width - 16
+                        let upperX = rect.maxX + 16
+                        if lowerX < x && x < upperX {
+                            intervals.append((
+                                lower: rect.minY - size.height - 16,
+                                upper: rect.maxY + 16))
+                        }
+                    }
+                    intervals.sort {
+                        if $0.lower == $1.lower { return $0.upper < $1.upper }
+                        return $0.lower < $1.lower
+                    }
+                    var merged: [(lower: CGFloat, upper: CGFloat)] = []
+                    for interval in intervals {
+                        guard let last = merged.last else {
+                            merged.append(interval)
+                            continue
+                        }
+                        // Do not merge touching open intervals: their shared
+                        // endpoint is still a valid free position.
+                        if interval.lower < last.upper {
+                            merged[merged.count - 1].upper =
+                                max(last.upper, interval.upper)
+                        } else {
+                            merged.append(interval)
+                        }
+                    }
+                    var criticalY: [CGFloat] = [minY, maxY]
+                    for interval in merged {
+                        criticalY.append(interval.lower)
+                        criticalY.append(interval.upper)
+                    }
+                    let exactY = arrangementCoordinates(
+                        criticalY, minimum: minY, maximum: maxY)
+                    var intervalIndex = 0
+                    for y in exactY {
+                        while intervalIndex < merged.count,
+                              y > merged[intervalIndex].upper {
+                            intervalIndex += 1
+                        }
+                        let covered = intervalIndex < merged.count &&
+                            merged[intervalIndex].lower < y &&
+                            y < merged[intervalIndex].upper
+                        if covered { continue }
+                        exactCandidates.append(CGPoint(x: x, y: y))
+                    }
+                }
+                exactCandidates.sort { lhs, rhs in
+                    let lhsDistance = (lhs.x - world.x) * (lhs.x - world.x)
+                        + (lhs.y - world.y) * (lhs.y - world.y)
+                    let rhsDistance = (rhs.x - world.x) * (rhs.x - world.x)
+                        + (rhs.y - world.y) * (rhs.y - world.y)
+                    if lhsDistance == rhsDistance {
+                        if lhs.x == rhs.x { return lhs.y < rhs.y }
+                        return lhs.x < rhs.x
+                    }
+                    return lhsDistance < rhsDistance
+                }
+                for point in exactCandidates where !overlaps(point) {
+                    return point
+                }
+            }
+        }
+        for offset in offsets {
+            let point = candidate(offset)
+            if !overlaps(point) { return point }
+        }
+
+        // A finite set of occupied rectangles cannot cover an infinite
+        // grid. Keep expanding until a genuinely free position is found.
+        let stepX = max(360, size.width + 32)
+        let stepY = max(240, size.height + 32)
+        var ring = 1
+        while true {
+            for column in -ring...ring {
+                for row in -ring...ring where max(abs(column), abs(row)) == ring {
+                    let point = CGPoint(
+                        x: world.x + CGFloat(column) * stepX,
+                        y: world.y + CGFloat(row) * stepY)
+                    if !overlaps(point) { return point }
+                }
+            }
+            ring += 1
+        }
+    }
+}

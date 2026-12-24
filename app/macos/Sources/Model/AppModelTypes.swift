@@ -14,14 +14,14 @@ import UniformTypeIdentifiers
 /// .viewOnly), the ATLAS -- the project as a graph of what each asset is
 /// made from (Views/AtlasView) -- or the log of what the engine reports.
 enum AppScreen: String, CaseIterable, Identifiable, Sendable {
-    case editor, atlas, agent, trainer, log
+    case editor, atlas, canvas, agent, trainer, log
     var id: String { rawValue }
     /// The project's screens, at the navigation bar's top; the trainer
     /// and the log -- which are not the project's -- at its foot, above
     /// Settings. The AGENT's (AppModel.agentTabOffered): its chat alone,
     /// the page its own (AgentScreen).
     var ofTheProject: Bool {
-        self == .editor || self == .atlas || self == .agent
+        self == .editor || self == .atlas || self == .canvas || self == .agent
     }
 
     /// Its tab's word in the navigation bar (NavBar): a verb a screen --
@@ -30,6 +30,7 @@ enum AppScreen: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .editor: String(localized: "Edit")
         case .atlas: String(localized: "Atlas")
+        case .canvas: String(localized: "Canvas")
         // Its own word here (助手): the target's "Agent" is 智能体.
         case .agent: String(localized: "nav.agent", defaultValue: "Agent")
         case .trainer: String(localized: "Train")
@@ -41,6 +42,7 @@ enum AppScreen: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .editor: String(localized: "Editor")
         case .atlas: String(localized: "Atlas")
+        case .canvas: String(localized: "Canvas")
         case .agent: String(localized: "Agent")
         case .trainer: String(localized: "LoRA Trainer")
         case .log: String(localized: "Log")
@@ -51,6 +53,7 @@ enum AppScreen: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .editor: "square.and.pencil"
         case .atlas: "point.3.connected.trianglepath.dotted"
+        case .canvas: "infinity"
         case .agent: "wand.and.stars"
         case .trainer: "dumbbell"
         case .log: "text.alignleft"

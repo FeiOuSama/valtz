@@ -242,6 +242,8 @@ extension AppModel {
             syncGenPlayback()
         case "atlas":
             reloadAtlas(force: true)
+        case "canvas":
+            loadCanvas()
         // Edit and View as they were; the Agent's, the trainer's or the
         // Log's screen too.
         default:
@@ -300,6 +302,7 @@ extension AppModel {
         colorTargeting = false
         // Its atlas is the last project's.
         leaveAtlas()
+        resetCanvasForProject()
         atlas = nil
         atlasRead = nil
         // Gen's stage, picks and marked-up copy were its media.

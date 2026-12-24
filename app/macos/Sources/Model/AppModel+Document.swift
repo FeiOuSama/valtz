@@ -644,6 +644,9 @@ extension AppModel {
     func retireProject(_ id: String, path: String,
                                anonymous: Bool) {
         guard let core else { return }
+        if projectId == id && screen == .canvas {
+            persistCanvas()
+        }
         if !anonymous && !discardOnClose { keepWindowSize() }
         if anonymous {
             _ = core.discardProject(id)

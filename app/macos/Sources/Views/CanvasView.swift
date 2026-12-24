@@ -1,0 +1,1886 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+// MARK: - Canvas data
+
+enum CanvasNodeKind: String, Codable {
+    case asset
+    case prompt
+    case generation
+    case group
+}
+
+struct CanvasNode: Identifiable, Hashable {
+    let id: String
+    var kind: CanvasNodeKind
+    var assetId: String?
+    var generateNodeId: String?
+    var title: String
+    var position: CGPoint
+    var size: CGSize
+
+    static func asset(_ assetId: String, at position: CGPoint) -> CanvasNode {
+        CanvasNode(id: "asset:\(assetId)", kind: .asset, assetId: assetId,
+                   generateNodeId: nil, title: "", position: position,
+                   size: CGSize(width: 240, height: 150))
+    }
+
+    static func prompt(_ assetId: String, at position: CGPoint) -> CanvasNode {
+        CanvasNode(id: "prompt:\(assetId)", kind: .prompt, assetId: assetId,
+                   generateNodeId: nil, title: "", position: position,
+                   size: CGSize(width: 260, height: 160))
+    }
+
+    static func generation(_ generateNodeId: String, at position: CGPoint)
+        -> CanvasNode {
+        CanvasNode(id: "gen:\(generateNodeId)", kind: .generation,
+                   assetId: nil, generateNodeId: generateNodeId, title: "",
+                   position: position,
+                   size: CGSize(width: 280, height: 180))
+    }
+
+    static func group(at position: CGPoint) -> CanvasNode {
+        CanvasNode(id: "group:\(UUID().uuidString)", kind: .group,
+                   assetId: nil, generateNodeId: nil, title: String(localized: "Group"),
+                   position: position,
+                   size: CGSize(width: 300, height: 180))
+    }
+}
+
+struct CanvasEdge: Identifiable, Hashable {
+    let id: String
+    let from: String
+    let to: String
+    let role: String
+}
+
+struct CanvasConnectionDraft: Hashable {
+    let from: String
+    var current: CGPoint
+}
+
+// MARK: - AppModel canvas state
+
+extension AppModel {
+    /// Clear every piece of canvas state owned by the previous project.
+    /// The viewport size belongs to the window and is deliberately kept.
+    func resetCanvasForProject() {
+        leaveCanvas(persist: false)
+        canvasNodes = []
+        canvasGenerationPositions = [:]
+        canvasDetachedManualEdges = []
+        canvasPersistedState = nil
+        canvasManualEdges = []
+        canvasGenerateNodes = []
+        canvasVisibility = CanvasVisibilityState()
+        canvasZoom = 1
+        canvasOffset = .zero
+        canvasSelected = []
+        canvasInspectorOpen = false
+        canvasConnecting = nil
+        canvasLoadedProject = nil
+        canvasSuspended = false
+    }
+
+    func leaveCanvas(persist: Bool = true) {
+        if persist && screen == .canvas {
+            // Do not write a stale canvas over another writer's state.
+            _ = adoptExternalCanvasIfNeeded()
+            persistCanvas()
+        }
+        canvasReloadGeneration += 1
+        canvasReloadTask?.cancel()
+        canvasReloadTask = nil
+        // Keep the project identity: returning to this project reloads its
+        // saved view, while a different project still gets a full reset.
+        canvasSuspended = true
+        canvasConnecting = nil
+        canvasInspectorOpen = false
+    }
+
+    /// Adopt external view-state changes before a background pan begins.
+    func canvasPanStartOffset() -> CGPoint {
+        _ = adoptExternalCanvasIfNeeded()
+        return canvasOffset
+    }
+
+    func beginCanvasConnection(from node: CanvasNode, at point: CGPoint? = nil) {
+        canvasConnecting = CanvasConnectionDraft(
+            from: node.id,
+            current: point ?? CanvasGeometry.connectionStart(
+                position: node.position,
+                size: canvasDisplaySize(for: node),
+                zoom: canvasZoom,
+                offset: canvasOffset))
+        flash(String(localized: "Click another node to connect"))
+    }
+
+    func updateCanvasConnection(to point: CGPoint) {
+        guard var draft = canvasConnecting else { return }
+        draft.current = point
+        canvasConnecting = draft
+    }
+
+    func finishCanvasConnection(at point: CGPoint) {
+        guard let draft = canvasConnecting else { return }
+        canvasConnecting = nil
+        guard let target = canvasNode(at: point), target.id != draft.from else {
+            return
+        }
+        connectCanvas(from: draft.from, to: target.id)
+    }
+
+    func canvasNode(at point: CGPoint) -> CanvasNode? {
+        canvasVisibleNodes.reversed().first { node in
+            let rect = CGRect(origin: canvasScreenPoint(forWorld: node.position),
+                              size: CGSize(width: canvasDisplaySize(for: node).width
+                                               * canvasZoom,
+                                           height: canvasDisplaySize(for: node).height
+                                               * canvasZoom))
+            return rect.contains(point)
+        }
+    }
+
+    func loadCanvas() {
+        guard let projectId else { return }
+        let projectChanged = canvasLoadedProject != projectId
+        if projectChanged || canvasSuspended {
+            let previousSelection = canvasSelected
+            let previousNodes = canvasNodes
+            let previousEdges = canvasManualEdges
+            var savedCanvasMatchesPrevious = false
+            canvasLoadedProject = projectId
+            canvasPersistedState = nil
+            if projectChanged {
+                canvasGenerationPositions = [:]
+                canvasDetachedManualEdges = []
+            }
+            canvasNodes = []
+            canvasManualEdges = []
+            canvasVisibility = CanvasVisibilityState()
+            if projectChanged { canvasSelected = [] }
+            canvasZoom = 1
+            canvasOffset = .zero
+            if let view = core?.viewState(projectId)["view"]
+                as? [String: Any],
+               let saved = view["canvas"] as? [String: Any] {
+                let loadedNodes = Self.canvasNodes(from: saved)
+                let loadedEdges = Self.canvasEdges(from: saved)
+                canvasPersistedState = saved
+                savedCanvasMatchesPrevious =
+                    Set(loadedNodes) == Set(previousNodes)
+                    && Set(loadedEdges) == Set(previousEdges)
+                canvasNodes = loadedNodes
+                canvasManualEdges = loadedEdges
+                canvasVisibility = CanvasVisibilityState(
+                    savedIDs: saved["hiddenGenerations"] as? [String] ?? [],
+                    removedNodeIDs: saved["removedNodes"] as? [String] ?? [])
+                let zoom = CGFloat((saved["zoom"] as? NSNumber)?.doubleValue ?? 1)
+                canvasZoom = zoom.isFinite ? min(2.5, max(0.1, zoom)) : 1
+                if let o = saved["offset"] as? [Double], o.count == 2 {
+                    if o[0].isFinite, o[1].isFinite {
+                        canvasOffset = CGPoint(x: o[0], y: o[1])
+                    }
+                }
+            }
+            if !projectChanged && !canvasDetachedManualEdges.isEmpty,
+               !savedCanvasMatchesPrevious {
+                canvasDetachedManualEdges = []
+            }
+            if !projectChanged {
+                canvasSelected = previousSelection.filter { id in
+                    canvasNodes.contains(where: { $0.id == id })
+                }
+            }
+        }
+        canvasSuspended = false
+        reloadAssets()
+        reloadCanvasGenerateNodes()
+    }
+
+    func reloadCanvasGenerateNodes() {
+        guard let core, let projectId, canvasLoadedProject == projectId,
+              !canvasSuspended else {
+            return
+        }
+        if adoptExternalCanvasIfNeeded() { return }
+        canvasReloadGeneration += 1
+        let generation = canvasReloadGeneration
+        canvasReloadTask?.cancel()
+        canvasReloadTask = Task { [weak self] in
+            let got = await Task.detached(priority: .userInitiated) {
+                core.atlas(project: projectId)
+            }.value
+            guard let self, self.projectId == projectId,
+                  self.canvasLoadedProject == projectId,
+                  !self.canvasSuspended,
+                  self.canvasReloadGeneration == generation,
+                  let graph = got.graph else { return }
+            if self.adoptExternalCanvasIfNeeded() { return }
+            self.canvasGenerateNodes = graph.nodes.compactMap(\.generate)
+            self.syncCanvasNodesFromGenerateNodes()
+        }
+    }
+
+    private func adoptExternalCanvasIfNeeded() -> Bool {
+        guard let core, let projectId else { return false }
+        let savedState = (core.viewState(projectId)["view"] as? [String: Any])?[
+            "canvas"
+        ] as? [String: Any]
+        guard !Self.canvasStatesEqual(savedState, canvasPersistedState) else {
+            return false
+        }
+        // Another writer changed the saved canvas while this one was open.
+        // Adopt it instead of writing our stale state back over it.
+        canvasSuspended = true
+        loadCanvas()
+        return true
+    }
+
+    func persistCanvas() {
+        guard let projectId, canvasLoadedProject == projectId,
+              !canvasSuspended else { return }
+        rememberCanvasGenerationPositions()
+        var nodes: [[String: Any]] = []
+        for n in canvasNodes {
+            var d: [String: Any] = [
+                "id": n.id,
+                "kind": n.kind.rawValue,
+                "title": n.title,
+                "x": Double(n.position.x),
+                "y": Double(n.position.y),
+                "w": Double(n.size.width),
+                "h": Double(n.size.height),
+            ]
+            if let a = n.assetId { d["asset"] = a }
+            if let g = n.generateNodeId { d["generate"] = g }
+            nodes.append(d)
+        }
+        var edges: [[String: Any]] = []
+        for e in canvasManualEdges {
+            edges.append(["id": e.id, "from": e.from, "to": e.to,
+                          "role": e.role])
+        }
+        let canvas: [String: Any] = [
+            "version": 1,
+            "nodes": nodes,
+            "edges": edges,
+            "hiddenGenerations": canvasVisibility.serializedIDs,
+            "removedNodes": canvasVisibility.serializedRemovedNodeIDs,
+            "zoom": Double(canvasZoom),
+            "offset": [Double(canvasOffset.x), Double(canvasOffset.y)],
+        ]
+        noteView(["canvas": canvas])
+        canvasPersistedState = canvas
+    }
+
+    private static func canvasStatesEqual(
+        _ lhs: [String: Any]?, _ rhs: [String: Any]?
+    ) -> Bool {
+        switch (lhs, rhs) {
+        case let (nil, nil): return true
+        case let (left?, right?):
+            return (left as NSDictionary).isEqual(to: right)
+        default: return false
+        }
+    }
+
+    static func canvasNodes(from saved: [String: Any]) -> [CanvasNode] {
+        guard let raw = saved["nodes"] as? [[String: Any]] else { return [] }
+        return raw.compactMap { d in
+            guard let id = d["id"] as? String,
+                  let kindRaw = d["kind"] as? String,
+                  let kind = CanvasNodeKind(rawValue: kindRaw),
+                  let x = (d["x"] as? NSNumber)?.doubleValue,
+                  let y = (d["y"] as? NSNumber)?.doubleValue else { return nil }
+            return CanvasNode(
+                id: id, kind: kind,
+                assetId: d["asset"] as? String,
+                generateNodeId: d["generate"] as? String,
+                title: d["title"] as? String ?? "",
+                position: CGPoint(x: x, y: y),
+                size: CGSize(
+                    width: (d["w"] as? NSNumber)?.doubleValue ?? 240,
+                    height: (d["h"] as? NSNumber)?.doubleValue ?? 160))
+        }
+    }
+
+    static func canvasEdges(from saved: [String: Any]) -> [CanvasEdge] {
+        guard let raw = saved["edges"] as? [[String: Any]] else { return [] }
+        return raw.compactMap { d in
+            guard let id = d["id"] as? String,
+                  let from = d["from"] as? String,
+                  let to = d["to"] as? String else { return nil }
+            return CanvasEdge(id: id, from: from, to: to,
+                              role: d["role"] as? String ?? "manual")
+        }
+    }
+
+    func canvasWorldPoint(forScreen point: CGPoint) -> CGPoint {
+        CanvasGeometry.worldPoint(screen: point,
+                                  zoom: canvasZoom, offset: canvasOffset)
+    }
+
+    func canvasScreenPoint(forWorld point: CGPoint) -> CGPoint {
+        CanvasGeometry.screenPoint(world: point,
+                                   zoom: canvasZoom, offset: canvasOffset)
+    }
+
+    /// Zoom around a viewport point, keeping the same world point beneath it.
+    func setCanvasZoom(_ zoom: CGFloat, at screenPoint: CGPoint? = nil,
+                       persist: Bool = true) {
+        if persist {
+            // Adopt external state before writing a new view transform.
+            _ = adoptExternalCanvasIfNeeded()
+        }
+        let next = min(2.5, max(0.1, zoom))
+        let anchor = screenPoint ?? CGPoint(x: canvasViewportSize.width / 2,
+                                            y: canvasViewportSize.height / 2)
+        let world = canvasWorldPoint(forScreen: anchor)
+        canvasZoom = next
+        canvasOffset = CGPoint(x: anchor.x - world.x * next,
+                               y: anchor.y - world.y * next)
+        if persist { persistCanvas() }
+    }
+
+    /// Fit every node into the viewport with a small margin.
+    func fitCanvas() {
+        // Fit the latest saved nodes instead of overwriting external edits.
+        _ = adoptExternalCanvasIfNeeded()
+        guard !canvasVisibleNodes.isEmpty, canvasViewportSize.width > 0,
+              canvasViewportSize.height > 0 else {
+            canvasZoom = 1
+            canvasOffset = .zero
+            persistCanvas()
+            return
+        }
+        let minX = canvasVisibleNodes.map(\.position.x).min() ?? 0
+        let minY = canvasVisibleNodes.map(\.position.y).min() ?? 0
+        let maxX = canvasVisibleNodes.map {
+            $0.position.x + canvasDisplaySize(for: $0).width
+        }.max() ?? 1
+        let maxY = canvasVisibleNodes.map {
+            $0.position.y + canvasDisplaySize(for: $0).height
+        }.max() ?? 1
+        let bounds = CGRect(x: minX, y: minY,
+                            width: max(1, maxX - minX),
+                            height: max(1, maxY - minY))
+        let margin: CGFloat = 48
+        let zoom = min(1, max(0.1, min(
+            (canvasViewportSize.width - margin * 2) / bounds.width,
+            (canvasViewportSize.height - margin * 2) / bounds.height)))
+        canvasZoom = zoom
+        canvasOffset = CGPoint(
+            x: (canvasViewportSize.width - bounds.width * zoom) / 2 - bounds.minX * zoom,
+            y: (canvasViewportSize.height - bounds.height * zoom) / 2 - bounds.minY * zoom)
+        persistCanvas()
+    }
+
+    func canvasNode(id: String) -> CanvasNode? {
+        canvasNodes.first { $0.id == id }
+    }
+
+    var canvasVisibleNodes: [CanvasNode] {
+        canvasNodes.filter { node in
+            let generationID = node.kind == .generation ? node.generateNodeId : nil
+            return canvasVisibility.isVisible(generationID: generationID)
+                && !canvasVisibility.isNodeRemoved(node.id)
+        }
+    }
+
+    func canvasVisibleNode(id: String) -> CanvasNode? {
+        guard let node = canvasNode(id: id) else { return nil }
+        let generationID = node.kind == .generation ? node.generateNodeId : nil
+        return canvasVisibility.isVisible(generationID: generationID)
+            && !canvasVisibility.isNodeRemoved(node.id) ? node : nil
+    }
+
+    func canvasDisplaySize(for node: CanvasNode) -> CGSize {
+        if node.kind == .generation, canvasInspectorNodeID == node.id {
+            return CGSize(width: 340, height: 560)
+        }
+        return node.size
+    }
+
+    func canvasGenerateNode(_ id: String) -> GenerateNodeDTO? {
+        canvasGenerateNodes.first { $0.id == id }
+    }
+
+    private func rememberCanvasGenerationPositions() {
+        for node in canvasNodes {
+            guard node.kind == .generation,
+                  let id = node.generateNodeId else { continue }
+            canvasGenerationPositions[id] = node.position
+        }
+    }
+
+    func syncCanvasNodesFromGenerateNodes() {
+        // Generation nodes and their inputs/results become canvas nodes;
+        // positions already on the board stay where the user put them.
+        rememberCanvasGenerationPositions()
+        canvasVisibility.reconcile(
+            availableIDs: Set(canvasGenerateNodes.map(\.id)))
+        for gen in canvasGenerateNodes {
+            guard !canvasVisibility.isHidden(gen.id) else { continue }
+            if canvasNode(id: "gen:\(gen.id)") == nil {
+                let size = CGSize(width: 280, height: 180)
+                if let position = canvasGenerationPositions[gen.id],
+                   !canvasVisibleNodes.contains(where: { node in
+                       CGRect(origin: node.position, size: node.size).intersects(
+                           CGRect(origin: position, size: size))
+                   }) {
+                    canvasNodes.append(.generation(gen.id, at: position))
+                } else {
+                    let spot = canvasFreeSpot(
+                        near: canvasGenerationPositions[gen.id]
+                            ?? CGPoint(x: 240, y: 240), size: size)
+                    canvasNodes.append(.generation(gen.id, at: spot))
+                }
+            }
+            if let prompt = gen.prompt,
+               canvasNode(id: "prompt:\(prompt)") == nil,
+               !canvasVisibility.isNodeRemoved("prompt:\(prompt)"),
+               let genNode = canvasNode(id: "gen:\(gen.id)") {
+                let preferred = CGPoint(x: genNode.position.x - 340,
+                                        y: genNode.position.y)
+                let spot = canvasFreeSpot(
+                    near: preferred, size: CGSize(width: 260, height: 160))
+                canvasNodes.append(.prompt(prompt, at: spot))
+            }
+            for ref in gen.refs where canvasNode(id: "asset:\(ref)") == nil
+                && !canvasVisibility.isNodeRemoved("asset:\(ref)") {
+                if let genNode = canvasNode(id: "gen:\(gen.id)") {
+                    let preferred = CGPoint(x: genNode.position.x - 340,
+                                            y: genNode.position.y + 220)
+                    let spot = canvasFreeSpot(
+                        near: preferred, size: CGSize(width: 240, height: 150))
+                    canvasNodes.append(.asset(ref, at: spot))
+                }
+            }
+            if let made = gen.started?.asset,
+               canvasNode(id: "asset:\(made)") == nil,
+               !canvasVisibility.isNodeRemoved("asset:\(made)"),
+               let genNode = canvasNode(id: "gen:\(gen.id)") {
+                let preferred = CGPoint(x: genNode.position.x + 360,
+                                        y: genNode.position.y)
+                let spot = canvasFreeSpot(
+                    near: preferred, size: CGSize(width: 240, height: 150))
+                canvasNodes.append(.asset(made, at: spot))
+            }
+        }
+        let live = Set(canvasGenerateNodes.map(\.id))
+        let removedGenerationIDs = Set(canvasNodes.filter {
+            $0.kind == .generation &&
+                ($0.generateNodeId.map { !live.contains($0) } ?? true)
+        }.map(\.id))
+        if !removedGenerationIDs.isEmpty {
+            if let draft = canvasConnecting,
+               removedGenerationIDs.contains(draft.from) {
+                canvasConnecting = nil
+            }
+            let removedSelection = canvasSelected.intersection(
+                removedGenerationIDs)
+            canvasSelected.subtract(removedGenerationIDs)
+            if !removedSelection.isEmpty,
+               !canvasSelected.contains(where: {
+                   canvasNode(id: $0)?.kind == .generation
+               }) {
+                canvasInspectorOpen = false
+            }
+        }
+        canvasNodes.removeAll { removedGenerationIDs.contains($0.id) }
+        let detachedEdges = canvasManualEdges.filter {
+            removedGenerationIDs.contains($0.from)
+                || removedGenerationIDs.contains($0.to)
+        }
+        canvasDetachedManualEdges.append(contentsOf: detachedEdges.filter {
+            !canvasDetachedManualEdges.contains($0)
+        })
+        canvasManualEdges.removeAll {
+            removedGenerationIDs.contains($0.from)
+                || removedGenerationIDs.contains($0.to)
+        }
+        let nodeIDs = Set(canvasNodes.map(\.id))
+        canvasDetachedManualEdges.removeAll { edge in
+            guard nodeIDs.contains(edge.from), nodeIDs.contains(edge.to) else {
+                return false
+            }
+            if !canvasManualEdges.contains(edge) {
+                canvasManualEdges.append(edge)
+            }
+            return true
+        }
+        persistCanvas()
+    }
+
+    func ensureCanvasNodeVisible(_ node: CanvasNode) {
+        let viewport = canvasViewportSize
+        guard viewport.width > 0, viewport.height > 0 else { return }
+        let screen = canvasScreenPoint(forWorld: node.position)
+        let margin: CGFloat = 40
+        var dx: CGFloat = 0
+        var dy: CGFloat = 0
+        if screen.x < margin {
+            dx = margin - screen.x
+        } else if screen.x + canvasDisplaySize(for: node).width * canvasZoom
+            > viewport.width - margin {
+            dx = (viewport.width - margin) -
+                (screen.x + canvasDisplaySize(for: node).width * canvasZoom)
+        }
+        if screen.y < margin {
+            dy = margin - screen.y
+        } else if screen.y + canvasDisplaySize(for: node).height * canvasZoom
+            > viewport.height - margin {
+            dy = (viewport.height - margin) -
+                (screen.y + canvasDisplaySize(for: node).height * canvasZoom)
+        }
+        guard dx != 0 || dy != 0 else { return }
+        canvasOffset = CGPoint(x: canvasOffset.x + dx,
+                               y: canvasOffset.y + dy)
+        persistCanvas()
+    }
+
+    func canvasFreeSpot(near world: CGPoint, size: CGSize) -> CGPoint {
+        // Prefer candidates fully inside the current viewport so a new
+        // node is never created off-screen.
+        let viewport = CGRect(
+            x: -canvasOffset.x / max(0.1, canvasZoom),
+            y: -canvasOffset.y / max(0.1, canvasZoom),
+            width: canvasViewportSize.width / max(0.1, canvasZoom),
+            height: canvasViewportSize.height / max(0.1, canvasZoom))
+        return CanvasGeometry.freeSpot(
+            near: world, size: size,
+            occupied: canvasVisibleNodes.map {
+                CGRect(origin: $0.position,
+                       size: canvasDisplaySize(for: $0))
+            },
+            viewport: viewport)
+    }
+
+    @discardableResult
+    func addCanvasNode(kind: CanvasNodeKind, target: String? = nil,
+                       at world: CGPoint) -> String? {
+        guard let projectId else { return nil }
+        // Keep unrelated external canvas edits when adding a local node.
+        _ = adoptExternalCanvasIfNeeded()
+        switch kind {
+        case .asset:
+            guard let assetId = target else { return nil }
+            let id = "asset:\(assetId)"
+            let wasRemoved = canvasVisibility.isNodeRemoved(id)
+            canvasVisibility.restoreRemovedNode(id)
+            if canvasNode(id: id) != nil {
+                canvasSelected = [id]
+                if wasRemoved { persistCanvas() }
+                return id
+            }
+            let node = CanvasNode.asset(assetId, at: canvasFreeSpot(
+                near: world, size: CGSize(width: 240, height: 150)))
+            canvasNodes.append(node)
+            ensureCanvasNodeVisible(node)
+            canvasSelected = [id]
+            persistCanvas()
+            return id
+        case .prompt:
+            guard let core else { return nil }
+            let r = core.newPrompt(project: projectId)
+            guard r.ok, let assetId = r["asset"] as? String else {
+                flash(r.message, level: .error)
+                return nil
+            }
+            reloadAssets()
+            canvasVisibility.restoreRemovedNode("prompt:\(assetId)")
+            let node = CanvasNode.prompt(assetId, at: canvasFreeSpot(
+                near: world, size: CGSize(width: 260, height: 160)))
+            canvasNodes.append(node)
+            ensureCanvasNodeVisible(node)
+            canvasSelected = ["prompt:\(assetId)"]
+            persistCanvas()
+            return "prompt:\(assetId)"
+        case .generation:
+            guard let core, let target else { return nil }
+            let r = core.generateNode(project: projectId, "add",
+                                      ["target": target])
+            guard r.ok,
+                  let payload = r.payload["node"] as? [String: Any],
+                  let id = payload["id"] as? String else {
+                flash(r.message, level: .error)
+                return nil
+            }
+            let node = CanvasNode.generation(id, at: canvasFreeSpot(
+                near: world, size: CGSize(width: 280, height: 180)))
+            canvasNodes.append(node)
+            ensureCanvasNodeVisible(node)
+            canvasSelected = ["gen:\(id)"]
+            reloadCanvasGenerateNodes()
+            persistCanvas()
+            return "gen:\(id)"
+        case .group:
+            let node = CanvasNode.group(at: canvasFreeSpot(
+                near: world, size: CGSize(width: 300, height: 180)))
+            canvasNodes.append(node)
+            ensureCanvasNodeVisible(node)
+            canvasSelected = [node.id]
+            persistCanvas()
+            return node.id
+        }
+    }
+
+    var canvasInspectorNodeID: String? {
+        guard canvasInspectorOpen, canvasSelected.count == 1 else {
+            return nil
+        }
+        return canvasSelected.first
+    }
+
+    func toggleCanvasInspector(for id: String) {
+        let wasExpanded = canvasInspectorNodeID == id
+        canvasSelected = [id]
+        canvasInspectorOpen = !wasExpanded
+    }
+
+    func selectCanvasNode(_ id: String, additive: Bool = false) {
+        guard canvasNode(id: id) != nil else { return }
+        guard additive else {
+            canvasSelected = [id]
+            return
+        }
+        if canvasSelected.contains(id) {
+            canvasSelected.remove(id)
+        } else {
+            canvasSelected.insert(id)
+        }
+    }
+
+    func canvasSelectionAdditive(flags: NSEvent.ModifierFlags) -> Bool {
+        flags.contains(.shift)
+    }
+
+    func moveCanvasNode(_ id: String, to position: CGPoint) {
+        // Adopt another writer's saved state before changing any nodes.
+        // Doing this only in persistCanvas would discard the local move.
+        let previousPosition = canvasNode(id: id)?.position
+        let adoptedExternal = adoptExternalCanvasIfNeeded()
+        guard let i = canvasNodes.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        var target = position
+        if adoptedExternal, let previousPosition {
+            // A drag can span an external move. Preserve that displacement
+            // while applying the pointer's movement from the old drag origin.
+            target.x += canvasNodes[i].position.x - previousPosition.x
+            target.y += canvasNodes[i].position.y - previousPosition.y
+        }
+        guard canvasSelected.contains(id), canvasSelected.count > 1 else {
+            canvasNodes[i].position = target
+            return
+        }
+        let previous = canvasNodes[i].position
+        let delta = CGPoint(x: target.x - previous.x,
+                            y: target.y - previous.y)
+        for j in canvasNodes.indices
+        where canvasSelected.contains(canvasNodes[j].id) {
+            canvasNodes[j].position.x += delta.x
+            canvasNodes[j].position.y += delta.y
+        }
+        // Keep the dragged node exactly at the pointer's requested position.
+        canvasNodes[i].position = target
+    }
+
+    func updateCanvasNodeTitle(_ id: String, _ title: String) {
+        // Preserve unrelated external edits before applying a local rename.
+        _ = adoptExternalCanvasIfNeeded()
+        guard let i = canvasNodes.firstIndex(where: { $0.id == id }) else {
+            return
+        }
+        canvasNodes[i].title = title
+        persistCanvas()
+    }
+
+    func removeCanvasNode(_ id: String) {
+        // Preserve unrelated external edits before removing a local node.
+        _ = adoptExternalCanvasIfNeeded()
+        guard let node = canvasNode(id: id) else { return }
+        if canvasConnecting?.from == id {
+            canvasConnecting = nil
+        }
+        if node.kind == .generation, let gen = node.generateNodeId {
+            canvasVisibility.hide(gen)
+            canvasSelected.remove(id)
+            canvasInspectorOpen = false
+            persistCanvas()
+            return
+        }
+        canvasVisibility.removeNode(id)
+        canvasNodes.removeAll { $0.id == id }
+        canvasManualEdges.removeAll { $0.from == id || $0.to == id }
+        canvasDetachedManualEdges.removeAll { $0.from == id || $0.to == id }
+        canvasSelected.remove(id)
+        persistCanvas()
+    }
+
+    func restoreCanvasNode(_ id: String) {
+        // Preserve unrelated external edits before restoring a generation.
+        _ = adoptExternalCanvasIfNeeded()
+        guard let node = canvasNode(id: id),
+              node.kind == .generation,
+              let generationID = node.generateNodeId else { return }
+        canvasVisibility.restore(generationID)
+        canvasSelected = [id]
+        persistCanvas()
+        ensureCanvasNodeVisible(node)
+    }
+
+    /// Permanently removes the generation from project data. This is only
+    /// called from the explicit destructive confirmation in the node menu.
+    func deleteCanvasGeneration(_ generationID: String) {
+        // Preserve unrelated external edits before deleting a generation.
+        _ = adoptExternalCanvasIfNeeded()
+        guard let core, let projectId else { return }
+        let result = core.generateNode(project: projectId, "remove",
+                                       ["node": generationID])
+        guard result.ok else {
+            flash(result.message, level: .error)
+            return
+        }
+        let deletedNodeID = "gen:\(generationID)"
+        if canvasConnecting?.from == deletedNodeID {
+            canvasConnecting = nil
+        }
+        let removedSelectedGeneration = canvasSelected.contains(deletedNodeID)
+        canvasVisibility.restore(generationID)
+        canvasSelected.remove(deletedNodeID)
+        canvasNodes.removeAll { $0.id == deletedNodeID }
+        canvasManualEdges.removeAll {
+            $0.from == deletedNodeID || $0.to == deletedNodeID
+        }
+        canvasDetachedManualEdges.removeAll {
+            $0.from == deletedNodeID || $0.to == deletedNodeID
+        }
+        if removedSelectedGeneration,
+           !canvasSelected.contains(where: {
+               canvasNode(id: $0)?.kind == .generation
+           }) {
+            canvasInspectorOpen = false
+        }
+        persistCanvas()
+        reloadCanvasGenerateNodes()
+    }
+
+    func canvasAssetId(forNode id: String) -> String? {
+        if let node = canvasNode(id: id) {
+            switch node.kind {
+            case .asset, .prompt:
+                return node.assetId
+            case .generation:
+                return node.generateNodeId
+                    .flatMap { canvasGenerateNode($0)?.started?.asset }
+            case .group:
+                return nil
+            }
+        }
+        // The inspector names references by their stable canvas IDs even
+        // after the corresponding card has been removed from the board.
+        if id.hasPrefix("asset:") { return String(id.dropFirst(6)) }
+        if id.hasPrefix("prompt:") { return String(id.dropFirst(7)) }
+        return nil
+    }
+
+    func connectCanvas(from fromId: String, to toId: String) {
+        // Preserve unrelated external edits before changing connections.
+        _ = adoptExternalCanvasIfNeeded()
+        guard fromId != toId, let target = canvasNode(id: toId),
+              let core, let projectId else { return }
+        if target.kind == .generation, let gen = target.generateNodeId {
+            guard let assetId = canvasAssetId(forNode: fromId) else {
+                flash(String(localized: "Run the source node first"), level: .warning)
+                return
+            }
+            let r = core.generateNode(project: projectId, "link",
+                                      ["node": gen, "asset": assetId])
+            if !r.ok { flash(r.message, level: .error) }
+            reloadCanvasGenerateNodes()
+            return
+        }
+        guard canvasNode(id: fromId) != nil else { return }
+        if !canvasManualEdges.contains(where: { $0.from == fromId && $0.to == toId }) {
+            canvasManualEdges.append(CanvasEdge(
+                id: "edge:\(UUID().uuidString)", from: fromId, to: toId,
+                role: "manual"))
+            persistCanvas()
+        }
+    }
+
+    func disconnectCanvas(from fromId: String, to toId: String) {
+        // Preserve unrelated external edits before removing a connection.
+        _ = adoptExternalCanvasIfNeeded()
+        guard let target = canvasNode(id: toId), let core, let projectId
+        else { return }
+        if target.kind == .generation, let gen = target.generateNodeId,
+           let assetId = canvasAssetId(forNode: fromId) {
+            let r = core.generateNode(project: projectId, "unlink",
+                                      ["node": gen, "asset": assetId])
+            if !r.ok { flash(r.message, level: .error) }
+            reloadCanvasGenerateNodes()
+            return
+        }
+        canvasManualEdges.removeAll { $0.from == fromId && $0.to == toId }
+        canvasDetachedManualEdges.removeAll {
+            $0.from == fromId && $0.to == toId
+        }
+        persistCanvas()
+    }
+
+    func reorderCanvasRefs(_ nodeId: String, _ refs: [String]) {
+        guard let core, let projectId else { return }
+        let r = core.generateNode(project: projectId, "order",
+                                  ["node": nodeId, "refs": refs])
+        if !r.ok { flash(r.message, level: .error) }
+        reloadCanvasGenerateNodes()
+    }
+
+    func setCanvasGeneration(_ nodeId: String,
+                             _ settings: [String: Any]) {
+        guard let core, let projectId else { return }
+        let r = core.generateNode(project: projectId, "set",
+                                  ["node": nodeId, "settings": settings])
+        if !r.ok { flash(r.message, level: .error) }
+        reloadCanvasGenerateNodes()
+    }
+
+    func startCanvasGeneration(_ nodeId: String) {
+        guard let core, let projectId else { return }
+        let r = core.generateNode(project: projectId, "start",
+                                  ["node": nodeId])
+        if !r.ok {
+            flash(r.message, level: .error)
+            return
+        }
+        reloadAssets(force: true)
+        reloadTasks()
+        reloadCanvasGenerateNodes()
+    }
+
+    func duplicateCanvasGeneration(_ nodeId: String) {
+        // Use the current source position when another writer moved it.
+        _ = adoptExternalCanvasIfNeeded()
+        guard let core, let projectId,
+              let source = canvasNode(id: "gen:\(nodeId)") else { return }
+        let r = core.generateNode(project: projectId, "duplicate",
+                                  ["node": nodeId])
+        guard r.ok,
+              let node = r.payload["node"] as? [String: Any],
+              let id = node["id"] as? String else {
+            flash(r.message, level: .error)
+            return
+        }
+        let preferred = CGPoint(x: source.position.x + 40,
+                                y: source.position.y + 220)
+        let spot = canvasFreeSpot(
+            near: preferred, size: CGSize(width: 280, height: 180))
+        canvasNodes.append(.generation(id, at: spot))
+        canvasSelected = ["gen:\(id)"]
+        reloadCanvasGenerateNodes()
+        persistCanvas()
+    }
+
+    func canvasGenerationStatus(_ gen: GenerateNodeDTO) -> String {
+        guard let started = gen.started else { return "draft" }
+        if tasks.contains(where: { $0.job == started.job }) {
+            return "running"
+        }
+        if jobs[started.job]?.state == "failed" { return "failed" }
+        guard let made = started.asset, asset(id: made) != nil else {
+            return "gone"
+        }
+        return "made"
+    }
+
+    func canvasRole(assetId: String, in gen: GenerateNodeDTO) -> String? {
+        if gen.prompt == assetId { return "prompt" }
+        guard let index = gen.refs.firstIndex(of: assetId) else { return nil }
+        switch gen.target {
+        case "image":
+            return index == 0 ? "base" : "reference"
+        case "video":
+            let model = catalog.first { $0.id == gen.model }
+            if model?.capabilities.contains("reference-to-video") == true {
+                return "reference"
+            }
+            if gen.extra?.keyframes == "last" && index == 0 {
+                return "last"
+            }
+            if index == 0 { return "first" }
+            if index == 1 { return "last" }
+            return "reference"
+        case "audio":
+            if index == 0,
+               let kind = asset(id: assetId)?.kind,
+               kind == "audio" || kind == "video" {
+                return "voice"
+            }
+            return "reference"
+        default:
+            return "reference"
+        }
+    }
+
+    func canvasDerivedEdges() -> [CanvasEdge] {
+        var out: [CanvasEdge] = []
+        for gen in canvasGenerateNodes {
+            guard !canvasVisibility.isHidden(gen.id) else { continue }
+            let to = "gen:\(gen.id)"
+            if let prompt = gen.prompt {
+                out.append(CanvasEdge(id: "edge:prompt:\(gen.id)",
+                                      from: "prompt:\(prompt)", to: to,
+                                      role: "prompt"))
+            }
+            for ref in gen.refs {
+                out.append(CanvasEdge(
+                    id: "edge:ref:\(gen.id):\(ref)",
+                    from: "asset:\(ref)", to: to,
+                    role: canvasRole(assetId: ref, in: gen) ?? "reference"))
+            }
+        }
+        return out
+    }
+}
+
+// MARK: - Canvas view
+
+struct CanvasView: View {
+    @Bindable var model: AppModel
+    @State private var panStart: CGPoint?
+    @State private var pinch: (zoom: CGFloat, offset: CGPoint, location: CGPoint)?
+    @State private var showAssetPicker = false
+
+    private var visibleNodes: [CanvasNode] {
+        model.canvasVisibleNodes
+    }
+
+    private var hiddenGenerationNodes: [CanvasNode] {
+        model.canvasNodes.filter { node in
+            node.kind == .generation && node.generateNodeId.map {
+                model.canvasVisibility.isHidden($0)
+            } == true
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            toolbar
+            GeometryReader { proxy in
+                ZStack(alignment: .topLeading) {
+                    background(proxy.size)
+                    edgesLayer(proxy.size)
+                    ForEach(visibleNodes) { node in
+                        CanvasNodeView(model: model, node: node)
+                            .scaleEffect(model.canvasZoom, anchor: .topLeading)
+                            .offset(x: model.canvasScreenPoint(
+                                forWorld: node.position).x,
+                                    y: model.canvasScreenPoint(
+                                        forWorld: node.position).y)
+                    }
+                    if let draft = model.canvasConnecting {
+                        connectingLine(from: draft)
+                    }
+                }
+                .coordinateSpace(.named("canvas"))
+                .gesture(MagnifyGesture()
+                    .onChanged { value in
+                        if pinch == nil {
+                            pinch = (model.canvasZoom, model.canvasOffset,
+                                     value.startLocation)
+                        }
+                        guard let start = pinch else { return }
+                        let world = CGPoint(
+                            x: (start.location.x - start.offset.x) / start.zoom,
+                            y: (start.location.y - start.offset.y) / start.zoom)
+                        let zoom = min(2.5, max(0.1,
+                            start.zoom * value.magnification))
+                        model.canvasZoom = zoom
+                        model.canvasOffset = CGPoint(
+                            x: start.location.x - world.x * zoom,
+                            y: start.location.y - world.y * zoom)
+                    }
+                    .onEnded { _ in
+                        pinch = nil
+                        model.persistCanvas()
+                    })
+                .overlay(alignment: .bottomLeading) {
+                    if visibleNodes.isEmpty {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(String(localized: "Empty canvas"))
+                                .font(.headline)
+                            Text(String(localized: "Double-click to create a prompt, or use the toolbar above."))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(12)
+                        .background(Color(nsColor: .controlBackgroundColor),
+                                    in: RoundedRectangle(cornerRadius: 12,
+                                                        style: .continuous))
+                        .padding(12)
+                        .allowsHitTesting(false)
+                    }
+                }
+                .onAppear {
+                    model.canvasViewportSize = proxy.size
+                    model.loadCanvas()
+                }
+                .onChange(of: proxy.size) { _, newSize in
+                    model.canvasViewportSize = newSize
+                }
+            }
+        }
+        .sheet(isPresented: $showAssetPicker) {
+            CanvasAssetPicker(model: model, isPresented: $showAssetPicker)
+        }
+    }
+
+    private func centerWorld() -> CGPoint {
+        model.canvasWorldPoint(forScreen: CGPoint(
+            x: model.canvasViewportSize.width / 2,
+            y: model.canvasViewportSize.height / 2))
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 8) {
+            Text(String(localized: "Create"))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+            Button {
+                model.addCanvasNode(kind: .prompt, at: centerWorld())
+            } label: {
+                Label(String(localized: "Text"), systemImage: "text.quote")
+            }
+            .buttonStyle(.bordered)
+            Button {
+                model.addCanvasNode(kind: .generation, target: "image",
+                                    at: centerWorld())
+            } label: {
+                Label(String(localized: "Image"), systemImage: "photo.badge.plus")
+            }
+            .buttonStyle(.bordered)
+            Button {
+                model.addCanvasNode(kind: .generation, target: "video",
+                                    at: centerWorld())
+            } label: {
+                Label(String(localized: "Video"), systemImage: "film")
+            }
+            .buttonStyle(.bordered)
+            Button {
+                model.addCanvasNode(kind: .generation, target: "audio",
+                                    at: centerWorld())
+            } label: {
+                Label(String(localized: "Audio"), systemImage: "waveform")
+            }
+            .buttonStyle(.bordered)
+            Button {
+                model.addCanvasNode(kind: .group, at: centerWorld())
+            } label: {
+                Label(String(localized: "Group"), systemImage: "rectangle.3.group")
+            }
+            .buttonStyle(.bordered)
+            Divider()
+            Button {
+                showAssetPicker = true
+            } label: {
+                Label(String(localized: "Assets"), systemImage: "photo.on.rectangle")
+            }
+            .buttonStyle(.bordered)
+            Button {
+                importFiles()
+            } label: {
+                Label(String(localized: "Import"), systemImage: "square.and.arrow.down")
+            }
+            .buttonStyle(.bordered)
+            if !hiddenGenerationNodes.isEmpty {
+                Menu {
+                    ForEach(hiddenGenerationNodes) { node in
+                        Button {
+                            model.restoreCanvasNode(node.id)
+                        } label: {
+                            Label(model.canvasGenerateNode(node.generateNodeId ?? "")
+                                    .map { AppModel.atlasTargetTitle($0.target) }
+                                    ?? String(localized: "Generation"),
+                                  systemImage: "eye")
+                        }
+                    }
+                } label: {
+                    Label(String(localized: "Hidden: \(hiddenGenerationNodes.count)"),
+                          systemImage: "eye.slash")
+                }
+                .menuStyle(.borderlessButton)
+                .help(String(localized: "Restore hidden generation nodes"))
+            }
+            Spacer()
+            Button("−") { model.setCanvasZoom(model.canvasZoom / 1.25) }
+                .buttonStyle(.bordered)
+            Text("\(Int(model.canvasZoom * 100))%")
+                .font(.caption.monospacedDigit())
+                .frame(minWidth: 44)
+            Button("+") { model.setCanvasZoom(model.canvasZoom * 1.25) }
+                .buttonStyle(.bordered)
+            Button(String(localized: "Fit")) {
+                model.fitCanvas()
+            }
+            .buttonStyle(.bordered)
+        }
+        .padding(10)
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private func importFiles() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.allowedContentTypes = [.image, .movie, .audio]
+        guard panel.runModal() == .OK else { return }
+        let files = panel.urls
+        let job = model.importFiles(files, placement: "copy")
+        Task { @MainActor in
+            let ids = await model.importedAssets(files, job: job)
+            for id in ids.compactMap({ $0 }) {
+                model.addCanvasNode(kind: .asset, target: id,
+                                    at: model.canvasWorldPoint(
+                                        forScreen: CGPoint(
+                                            x: model.canvasViewportSize.width / 2,
+                                            y: model.canvasViewportSize.height / 2)))
+            }
+        }
+    }
+
+    private func background(_ size: CGSize) -> some View {
+        Rectangle()
+            .fill(Color(nsColor: .windowBackgroundColor))
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 4)
+                    .onChanged { value in
+                        if panStart == nil {
+                            panStart = model.canvasPanStartOffset()
+                        }
+                        if let start = panStart {
+                            model.canvasOffset = CGPoint(
+                                x: start.x + value.translation.width,
+                                y: start.y + value.translation.height)
+                        }
+                    }
+                    .onEnded { _ in
+                        panStart = nil
+                        model.persistCanvas()
+                    }
+            )
+            .onTapGesture(count: 2) { location in
+                model.addCanvasNode(kind: .prompt,
+                                    at: model.canvasWorldPoint(forScreen: location))
+            }
+            .overlay {
+                Canvas { context, _ in
+                var spacing = 24 * model.canvasZoom
+                while spacing < 12 { spacing *= 2 }
+                while spacing > 48 { spacing /= 2 }
+                    let ox = model.canvasOffset.x.truncatingRemainder(
+                        dividingBy: spacing)
+                    let oy = model.canvasOffset.y.truncatingRemainder(
+                        dividingBy: spacing)
+                    var x = ox
+                    while x < size.width {
+                        var y = oy
+                        while y < size.height {
+                            context.fill(Circle().path(in: CGRect(
+                                x: x, y: y, width: 1.5, height: 1.5)),
+                                         with: .color(.secondary.opacity(0.25)))
+                            y += spacing
+                        }
+                        x += spacing
+                    }
+                }
+                .allowsHitTesting(false)
+            }
+    }
+
+    private func nodeRect(_ node: CanvasNode) -> CGRect {
+        CGRect(origin: model.canvasScreenPoint(forWorld: node.position),
+               size: CGSize(width: model.canvasDisplaySize(for: node).width
+                                * model.canvasZoom,
+                            height: model.canvasDisplaySize(for: node).height
+                                * model.canvasZoom))
+    }
+
+    private func edgesLayer(_ size: CGSize) -> some View {
+        Canvas { context, _ in
+            for edge in model.canvasDerivedEdges() + model.canvasManualEdges {
+                guard let from = model.canvasVisibleNode(id: edge.from),
+                      let to = model.canvasVisibleNode(id: edge.to) else { continue }
+                let a = nodeRect(from)
+                let b = nodeRect(to)
+                let start = CGPoint(x: a.maxX, y: a.midY)
+                let end = CGPoint(x: b.minX, y: b.midY)
+                var path = Path()
+                let bend = max(40, abs(end.x - start.x) * 0.4)
+                path.move(to: start)
+                path.addCurve(to: end,
+                              control1: CGPoint(x: start.x + bend, y: start.y),
+                              control2: CGPoint(x: end.x - bend, y: end.y))
+                context.stroke(path, with: .color(
+                    model.canvasSelected.contains(to.id)
+                        ? .accentColor : .secondary),
+                    lineWidth: 1.5)
+                let label = edge.role.capitalized
+                context.draw(
+                    Text(label).font(.caption2),
+                    at: CGPoint(x: (start.x + end.x) / 2,
+                                y: (start.y + end.y) / 2 - 10),
+                    anchor: .center)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
+    }
+
+    private func connectingLine(from draft: CanvasConnectionDraft) -> some View {
+        Canvas { context, _ in
+            guard let node = model.canvasNode(id: draft.from) else { return }
+            let rect = nodeRect(node)
+            let start = CGPoint(x: rect.maxX, y: rect.midY)
+            var path = Path()
+            path.move(to: start)
+            path.addLine(to: draft.current)
+            context.stroke(path, with: .color(.accentColor),
+                           style: StrokeStyle(lineWidth: 1.5, dash: [4, 4]))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
+    }
+}
+
+// MARK: - Node card
+
+private struct CanvasNodeView: View {
+    @Bindable var model: AppModel
+    let node: CanvasNode
+    @State private var dragStart: CGPoint?
+    @State private var confirmDeleteGeneration = false
+
+    private var selected: Bool { model.canvasSelected.contains(node.id) }
+    private var displaySize: CGSize { model.canvasDisplaySize(for: node) }
+
+    var body: some View {
+        Group {
+            switch node.kind {
+            case .asset:
+                if let assetId = node.assetId, let asset = model.asset(id: assetId) {
+                    CanvasAssetNode(model: model, node: node, asset: asset)
+                } else {
+                    CanvasMissingNode(model: model, node: node)
+                }
+            case .prompt:
+                if let assetId = node.assetId, let asset = model.asset(id: assetId) {
+                    CanvasPromptNode(model: model, node: node, asset: asset)
+                } else {
+                    CanvasMissingNode(model: model, node: node)
+                }
+            case .generation:
+                if let genId = node.generateNodeId,
+                   let gen = model.canvasGenerateNode(genId) {
+                    CanvasGenerationNode(model: model, node: node, gen: gen)
+                } else {
+                    CanvasMissingNode(model: model, node: node)
+                }
+            case .group:
+                CanvasGroupNode(model: model, node: node)
+            }
+        }
+        .frame(width: displaySize.width, height: displaySize.height)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(selected ? Color.accentColor.opacity(0.08)
+                               : Color(nsColor: .controlBackgroundColor))
+        )
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(selected ? Color.accentColor : Color.secondary.opacity(0.35),
+                              lineWidth: selected ? 2 : 1)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .animation(.snappy(duration: 0.2), value: displaySize)
+        .onTapGesture {
+            if let draft = model.canvasConnecting, draft.from != node.id {
+                model.connectCanvas(from: draft.from, to: node.id)
+                model.canvasConnecting = nil
+            } else {
+                let additive = model.canvasSelectionAdditive(
+                    flags: NSEvent.modifierFlags)
+                model.selectCanvasNode(node.id, additive: additive)
+            }
+        }
+        .onTapGesture(count: 2) {
+            if node.kind == .generation {
+                model.canvasSelected = [node.id]
+                model.canvasInspectorOpen = true
+            }
+        }
+        .gesture(
+            DragGesture(minimumDistance: 4)
+                .onChanged { value in
+                    if dragStart == nil { dragStart = node.position }
+                    if let start = dragStart {
+                        model.moveCanvasNode(node.id, to: CGPoint(
+                            x: start.x + value.translation.width / max(0.1, model.canvasZoom),
+                            y: start.y + value.translation.height / max(0.1, model.canvasZoom)))
+                    }
+                }
+                .onEnded { _ in
+                    dragStart = nil
+                    model.persistCanvas()
+                }
+        )
+        .overlay(alignment: .leading) {
+            Circle()
+                .fill(Color.accentColor.opacity(0.25))
+                .overlay(Circle().strokeBorder(.white, lineWidth: 1.5))
+                .frame(width: 16, height: 16)
+                .offset(x: -8)
+        }
+        .overlay(alignment: .trailing) {
+            Circle()
+                .fill(model.canvasConnecting?.from == node.id
+                      ? Color.white : Color.accentColor)
+                .overlay(Circle().strokeBorder(.white, lineWidth: 1.5))
+                .frame(width: 16, height: 16)
+                .contentShape(Circle())
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 4,
+                                coordinateSpace: .named("canvas"))
+                        .onChanged { value in
+                            if model.canvasConnecting?.from == node.id {
+                                model.updateCanvasConnection(to: value.location)
+                            } else {
+                                model.beginCanvasConnection(from: node,
+                                                            at: value.location)
+                            }
+                        }
+                        .onEnded { value in
+                            model.finishCanvasConnection(at: value.location)
+                        })
+        }
+        .contextMenu {
+            Button(String(localized: "Connect From Here")) {
+                model.beginCanvasConnection(from: node)
+            }
+            Button(node.kind == .generation
+                   ? String(localized: "Hide from Canvas")
+                   : String(localized: "Remove from Canvas")) {
+                model.removeCanvasNode(node.id)
+            }
+            if node.kind == .generation {
+                Divider()
+                Button(String(localized: "Delete Generation from Project…"),
+                       role: .destructive) {
+                    confirmDeleteGeneration = true
+                }
+            }
+        }
+        .alert(String(localized: "Delete generation from project?"),
+               isPresented: $confirmDeleteGeneration) {
+            Button(String(localized: "Cancel"), role: .cancel) {}
+            Button(String(localized: "Delete Generation"), role: .destructive) {
+                guard let generationID = node.generateNodeId else { return }
+                model.deleteCanvasGeneration(generationID)
+            }
+        } message: {
+            Text(String(localized: "This removes the generation node from project data. Prompt and media assets are kept."))
+        }
+    }
+}
+
+private struct CanvasMissingNode: View {
+    @Bindable var model: AppModel
+    let node: CanvasNode
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(String(localized: "Missing"))
+                .font(.headline)
+            Text(node.id)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+}
+
+private struct CanvasAssetNode: View {
+    @Bindable var model: AppModel
+    let node: CanvasNode
+    let asset: AssetDTO
+    @State private var thumb: CGImage?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Image(systemName: asset.kind == "image" ? "photo"
+                              : asset.kind == "video" ? "film"
+                              : asset.kind == "audio" ? "waveform"
+                              : "doc.text")
+                Text(asset.name)
+                    .font(.headline)
+                    .lineLimit(1)
+                Spacer()
+                Button("×") { model.removeCanvasNode(node.id) }
+                    .buttonStyle(.plain)
+            }
+            if asset.kind == "image", let thumb {
+                Image(decorative: thumb, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(height: 76)
+                    .clipped()
+                    .clipShape(RoundedRectangle(cornerRadius: 8))
+            } else {
+                Text(asset.kind.capitalized)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Text(asset.id)
+                .font(.caption2.monospaced())
+                .foregroundStyle(.tertiary)
+                .lineLimit(1)
+        }
+        .padding(10)
+        // Reload the Core-rendered look whenever the DTO changes. In
+        // particular, compositions and adjustments are not just their path.
+        .task(id: asset) {
+            guard asset.kind == "image",
+                  let core = model.core, let project = model.projectId else {
+                thumb = nil
+                return
+            }
+            let id = asset.id
+            thumb = await Task.detached(priority: .utility) {
+                core.thumbnail(project: project, asset: id, maxPixels: 240)
+                    .flatMap { AppModel.loadImage($0) }
+            }.value
+        }
+    }
+}
+
+private struct CanvasPromptNode: View {
+    @Bindable var model: AppModel
+    let node: CanvasNode
+    let asset: AssetDTO
+    @State private var draft = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Image(systemName: "text.quote")
+                Text(String(localized: "Prompt"))
+                    .font(.headline)
+                Spacer()
+                Button("×") { model.removeCanvasNode(node.id) }
+                    .buttonStyle(.plain)
+            }
+            ZStack(alignment: .topLeading) {
+                if draft.isEmpty {
+                    Text(String(localized: "Type a prompt…"))
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                        .padding(4)
+                        .allowsHitTesting(false)
+                }
+                TextEditor(text: $draft)
+                    .font(.caption)
+                    .frame(maxHeight: .infinity)
+                    .scrollContentBackground(.hidden)
+            }
+            .onChange(of: draft) { _, newValue in
+                if newValue != asset.text,
+                   let core = model.core,
+                   let projectId = model.projectId {
+                    let r = core.setPromptText(
+                        project: projectId, asset: asset.id, text: newValue)
+                    if !r.ok { model.flash(r.message, level: .error) }
+                    model.reloadAssets()
+                }
+            }
+        }
+        .padding(10)
+        .task(id: asset.id) { draft = asset.text ?? "" }
+        .onChange(of: asset.text) { _, newValue in
+            draft = newValue ?? ""
+        }
+    }
+}
+
+private struct CanvasGenerationNode: View {
+    @Bindable var model: AppModel
+    let node: CanvasNode
+    let gen: GenerateNodeDTO
+
+    private var status: String { model.canvasGenerationStatus(gen) }
+    private var expanded: Bool {
+        model.canvasInspectorNodeID == node.id
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Image(systemName: AppModel.atlasTargetSymbol(gen.target))
+                Text(AppModel.atlasTargetTitle(gen.target))
+                    .font(.headline)
+                Spacer()
+                Text(status)
+                    .font(.caption)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Capsule().fill(Color.secondary.opacity(0.15)))
+                Button {
+                    model.toggleCanvasInspector(for: node.id)
+                } label: {
+                    Image(systemName: expanded ? "chevron.up" : "slider.horizontal.3")
+                }
+                .buttonStyle(.plain)
+                .help(expanded ? String(localized: "Collapse settings")
+                               : String(localized: "Expand settings"))
+            }
+            if expanded {
+                CanvasGenerationInspector(model: model, gen: gen)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                Text(gen.model.isEmpty ? String(localized: "Auto")
+                                      : model.modelName(gen.model))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if let prompt = gen.prompt, let asset = model.asset(id: prompt) {
+                    Text(asset.name)
+                        .font(.caption)
+                        .lineLimit(1)
+                } else {
+                    Text(String(localized: "No prompt connected"))
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                Text(String(localized: "References: \(gen.refs.count)"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                HStack {
+                    if gen.started == nil {
+                        Button(String(localized: "Run")) {
+                            model.startCanvasGeneration(gen.id)
+                        }
+                    } else {
+                        Button(String(localized: "Duplicate")) {
+                            model.duplicateCanvasGeneration(gen.id)
+                        }
+                        if let made = gen.started?.asset,
+                           let asset = model.asset(id: made) {
+                            Text(asset.name)
+                                .font(.caption)
+                                .lineLimit(1)
+                        }
+                    }
+                    Spacer()
+                    Button("×") { model.removeCanvasNode(node.id) }
+                        .buttonStyle(.plain)
+                }
+            }
+        }
+        .padding(10)
+    }
+}
+
+private struct CanvasGroupNode: View {
+    @Bindable var model: AppModel
+    let node: CanvasNode
+    @State private var draft = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                TextField("", text: $draft, onCommit: {
+                    model.updateCanvasNodeTitle(node.id, draft)
+                })
+                    .textFieldStyle(.plain)
+                    .font(.headline)
+                Spacer()
+                Button("×") { model.removeCanvasNode(node.id) }
+                    .buttonStyle(.plain)
+            }
+            Text(String(localized: "Group"))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .padding(10)
+        .task(id: node.id) { draft = node.title }
+        .onChange(of: node.title) { _, newTitle in
+            draft = newTitle
+        }
+    }
+}
+
+private struct CanvasGenerationInspector: View {
+    @Bindable var model: AppModel
+    let gen: GenerateNodeDTO
+
+    @State private var localModel = ""
+    @State private var widthText = ""
+    @State private var heightText = ""
+    @State private var secondsText = ""
+    @State private var seedText = ""
+    @State private var preference = "balanced"
+    @State private var keyframes = ""
+
+    private var frozen: Bool { gen.started != nil }
+
+    private var modelOptions: [CatalogModel] {
+        let wanted: Set<String>
+        switch gen.target {
+        case "image": wanted = ["text-to-image", "image-edit"]
+        case "video": wanted = ["text-to-video", "image-to-video",
+                                "reference-to-video"]
+        case "audio": wanted = ["text-to-audio", "text-to-speech"]
+        default: wanted = []
+        }
+        return model.catalog.filter { m in
+            m.capabilities.contains(where: wanted.contains)
+        }
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(String(localized: "Generation settings"))
+                    .font(.subheadline.weight(.semibold))
+                Picker(String(localized: "Model"), selection: $localModel) {
+                    Text(String(localized: "Auto")).tag("")
+                    ForEach(modelOptions) { m in
+                        Text(m.name).tag(m.id)
+                    }
+                }
+                .onChange(of: localModel) { _, newValue in
+                    guard let current = model.canvasGenerateNode(gen.id),
+                          newValue != current.model else { return }
+                    model.setCanvasGeneration(gen.id, ["model": newValue])
+                }
+                .disabled(frozen)
+
+                if gen.target != "audio" {
+                    HStack {
+                        TextField(String(localized: "Width"),
+                                  text: $widthText,
+                                  onCommit: commitDimensions)
+                            .textFieldStyle(.roundedBorder)
+                            .disabled(frozen)
+                        TextField(String(localized: "Height"),
+                                  text: $heightText,
+                                  onCommit: commitDimensions)
+                            .textFieldStyle(.roundedBorder)
+                            .disabled(frozen)
+                    }
+                }
+                if gen.target == "video" {
+                    TextField(String(localized: "Seconds"),
+                              text: $secondsText,
+                              onCommit: commitSeconds)
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(frozen)
+                    Picker(String(localized: "Keyframe"), selection: $keyframes) {
+                        Text(String(localized: "First")).tag("")
+                        Text(String(localized: "Last only")).tag("last")
+                    }
+                    .onChange(of: keyframes) { _, newValue in
+                        guard let current = model.canvasGenerateNode(gen.id),
+                              newValue != (current.extra?.keyframes ?? "") else {
+                            return
+                        }
+                        model.setCanvasGeneration(
+                            gen.id, ["extra": ["keyframes": newValue]])
+                    }
+                    .disabled(frozen)
+                }
+                Picker(String(localized: "Preference"), selection: $preference) {
+                    Text(String(localized: "Speed")).tag("speed")
+                    Text(String(localized: "Balanced")).tag("balanced")
+                    Text(String(localized: "Quality")).tag("quality")
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: preference) { _, newValue in
+                    guard let current = model.canvasGenerateNode(gen.id),
+                          newValue != current.preference else { return }
+                    model.setCanvasGeneration(
+                        gen.id, ["preference": newValue])
+                }
+                .disabled(frozen)
+
+                TextField(String(localized: "Seed"), text: $seedText,
+                          onCommit: commitSeed)
+                    .textFieldStyle(.roundedBorder)
+                    .disabled(frozen)
+
+                Divider()
+                Text(String(localized: "References"))
+                    .font(.headline)
+                if gen.refs.isEmpty {
+                    Text(String(localized: "Drag from a node output to this node."))
+                        .foregroundStyle(.secondary)
+                } else {
+                    ForEach(Array(gen.refs.enumerated()), id: \.element) {
+                        index, assetId in
+                        HStack {
+                            Text(model.canvasRole(assetId: assetId, in: gen)
+                                 ?? "reference")
+                                .font(.caption)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(Capsule().fill(Color.secondary.opacity(0.15)))
+                            Text(model.asset(id: assetId)?.name ?? assetId)
+                                .lineLimit(1)
+                            Spacer()
+                            Button("↑") {
+                                guard index > 0 else { return }
+                                var refs = gen.refs
+                                refs.swapAt(index, index - 1)
+                                model.reorderCanvasRefs(gen.id, refs)
+                            }
+                            .disabled(frozen || index == 0)
+                            Button("↓") {
+                                guard index + 1 < gen.refs.count else { return }
+                                var refs = gen.refs
+                                refs.swapAt(index, index + 1)
+                                model.reorderCanvasRefs(gen.id, refs)
+                            }
+                            .disabled(frozen || index + 1 >= gen.refs.count)
+                            Button("×") {
+                                model.disconnectCanvas(from: "asset:\(assetId)",
+                                                       to: "gen:\(gen.id)")
+                            }
+                            .disabled(frozen)
+                        }
+                    }
+                }
+                Spacer()
+                if gen.started == nil {
+                    Button(String(localized: "Run")) {
+                        model.startCanvasGeneration(gen.id)
+                    }
+                    .buttonStyle(.borderedProminent)
+                } else {
+                    Button(String(localized: "Duplicate")) {
+                        model.duplicateCanvasGeneration(gen.id)
+                    }
+                }
+            }
+            .padding(12)
+        }
+        .task(id: gen.id) { loadFields(gen) }
+        .onChange(of: gen) { oldGen, newGen in
+            syncFields(from: oldGen, to: newGen)
+        }
+    }
+
+    private func loadFields(_ gen: GenerateNodeDTO) {
+        localModel = gen.model
+        widthText = gen.width > 0 ? String(gen.width) : ""
+        heightText = gen.height > 0 ? String(gen.height) : ""
+        secondsText = gen.seconds > 0 ? String(gen.seconds) : ""
+        seedText = gen.seed >= 0 ? String(gen.seed) : ""
+        preference = gen.preference
+        keyframes = gen.extra?.keyframes ?? ""
+    }
+
+    private func syncFields(from oldGen: GenerateNodeDTO,
+                            to newGen: GenerateNodeDTO) {
+        if oldGen.model != newGen.model { localModel = newGen.model }
+        if oldGen.width != newGen.width {
+            widthText = newGen.width > 0 ? String(newGen.width) : ""
+        }
+        if oldGen.height != newGen.height {
+            heightText = newGen.height > 0 ? String(newGen.height) : ""
+        }
+        if oldGen.seconds != newGen.seconds {
+            secondsText = newGen.seconds > 0 ? String(newGen.seconds) : ""
+        }
+        if oldGen.seed != newGen.seed {
+            seedText = newGen.seed >= 0 ? String(newGen.seed) : ""
+        }
+        if oldGen.preference != newGen.preference {
+            preference = newGen.preference
+        }
+        if oldGen.extra?.keyframes != newGen.extra?.keyframes {
+            keyframes = newGen.extra?.keyframes ?? ""
+        }
+    }
+
+    private func commitDimensions() {
+        var settings: [String: Any] = [:]
+        if widthText.isEmpty {
+            settings["width"] = 0
+        } else if let w = Int(widthText), w > 0 {
+            settings["width"] = w
+        }
+        if heightText.isEmpty {
+            settings["height"] = 0
+        } else if let h = Int(heightText), h > 0 {
+            settings["height"] = h
+        }
+        if !settings.isEmpty {
+            model.setCanvasGeneration(gen.id, settings)
+        }
+    }
+
+    private func commitSeconds() {
+        if secondsText.isEmpty {
+            model.setCanvasGeneration(gen.id, ["seconds": 0])
+        } else if let seconds = Double(secondsText), seconds > 0 {
+            model.setCanvasGeneration(gen.id, ["seconds": seconds])
+        }
+    }
+
+    private func commitSeed() {
+        if seedText.isEmpty {
+            model.setCanvasGeneration(gen.id, ["seed": -1])
+        } else if let seed = Int64(seedText) {
+            model.setCanvasGeneration(gen.id, ["seed": seed])
+        }
+    }
+}
+
+private struct CanvasAssetPicker: View {
+    @Bindable var model: AppModel
+    @Binding var isPresented: Bool
+
+    var body: some View {
+        NavigationStack {
+            List(model.assets) { asset in
+                Button {
+                    model.addCanvasNode(kind: .asset, target: asset.id,
+                                        at: model.canvasWorldPoint(
+                                            forScreen: CGPoint(
+                                                x: model.canvasViewportSize.width / 2,
+                                                y: model.canvasViewportSize.height / 2)))
+                    isPresented = false
+                } label: {
+                    HStack {
+                        Image(systemName: asset.kind == "image" ? "photo"
+                                      : asset.kind == "video" ? "film"
+                                      : asset.kind == "audio" ? "waveform"
+                                      : "doc.text")
+                        Text(asset.name)
+                        Spacer()
+                        Text(asset.kind)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            .navigationTitle(String(localized: "Assets"))
+        }
+        .frame(width: 420, height: 480)
+    }
+}

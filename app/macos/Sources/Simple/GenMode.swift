@@ -103,6 +103,7 @@ extension AppModel {
         guard !genMode || screen != .editor else { return }
         guard !refusedForColorTarget() else { return }
         let was = screen
+        if was == .canvas { leaveCanvas() }
         if was == .atlas { leaveAtlas() }
         if promptImmersive { exitImmersivePrompt() }
         setViewOnly(false)
@@ -341,6 +342,7 @@ extension AppModel {
     var projectMode: String? {
         switch screen {
         case .atlas: return "atlas"
+        case .canvas: return "canvas"
         case .editor: return genMode ? "gen" : viewOnly ? "view" : "edit"
         default: return nil
         }
@@ -363,6 +365,7 @@ extension AppModel {
         case "gen": showGen()
         case "view": showViewOnly()
         case "atlas": show(.atlas)
+        case "canvas": show(.canvas)
         default: show(.editor)
         }
     }

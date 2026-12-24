@@ -705,7 +705,7 @@ Controller::generate_node_op(ProjectId pid, const Json& req)
           static const std::set<std::string> asked = {
               "keep_latents",     "regenerate",       "continue_from",
               "continue_latents", "continue_through", "clean_guide",
-              "tail_seconds"};
+              "tail_seconds",     "keyframes"};
           if (!v.is_object()) {
             return make_error(Code::InvalidArgument,
                               "a node's extra is an object");

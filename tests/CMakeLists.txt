@@ -59,7 +59,23 @@ target_compile_definitions(valtz_test PRIVATE
   VALTZ_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 target_include_directories(valtz_test PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}"
-  "${PROJECT_SOURCE_DIR}/core/src")
+  "${PROJECT_SOURCE_DIR}/core/src"
+  # far memory's wire is used by fleet tests with or without libvpipe.
+  "${PROJECT_SOURCE_DIR}/vpipe-plugin/include")
 valtz_target_warnings(valtz_test)
 
 add_test(NAME valtz_test COMMAND valtz_test)
+
+# Canvas view-state logic is pure Swift and can be tested without the app
+# runtime or any mock core. Keep this target incremental: it builds only
+# the production visibility state and its real regression test.
+if(VALTZ_BUILD_APP)
+  add_executable(canvas_test
+    canvas-visibility-test.swift
+    "${PROJECT_SOURCE_DIR}/app/macos/Sources/Views/CanvasGeometry.swift"
+    "${PROJECT_SOURCE_DIR}/app/macos/Sources/Views/CanvasVisibilityState.swift")
+  target_compile_options(canvas_test PRIVATE
+    "$<$<COMPILE_LANGUAGE:Swift>:-parse-as-library>")
+  set_target_properties(canvas_test PROPERTIES Swift_LANGUAGE_VERSION 6)
+  add_test(NAME canvas_test COMMAND canvas_test)
+endif()

@@ -11097,6 +11097,148 @@ TEST(composition, a_generate_node_is_set_up_linked_and_started)
   CHECK(nodes->size() == 1);
 }
 
+TEST(composition, a_prompt_can_be_shared_by_generation_nodes)
+{
+  auto root = test::temp_dir("gen-node-shared-prompt");
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "Shared.valtz", "shared");
+  REQUIRE_OK(pid);
+  auto words = ctl.capture_prompt(*pid, "a fox", {}, {}, std::nullopt, "");
+  REQUIRE_OK(words);
+  auto op = [&](Json req) { return ctl.generate_node_op(*pid, req); };
+  auto first = op({{"action", "add"}, {"target", "image"}});
+  REQUIRE_OK(first);
+  auto second = op({{"action", "add"}, {"target", "video"}});
+  REQUIRE_OK(second);
+  const std::string first_id = (*first)["node"]["id"].get<std::string>();
+  const std::string second_id = (*second)["node"]["id"].get<std::string>();
+  REQUIRE_OK(op({{"action", "link"}, {"node", first_id},
+                 {"asset", words->str()}}));
+  REQUIRE_OK(op({{"action", "link"}, {"node", second_id},
+                 {"asset", words->str()}}));
+  REQUIRE_OK(op({{"action", "unlink"}, {"node", first_id},
+                 {"asset", words->str()}}));
+  auto nodes = ctl.generate_nodes(*pid);
+  REQUIRE_OK(nodes);
+  bool first_has_prompt = true, second_has_prompt = false;
+  std::string second_prompt;
+  for (const auto& n : *nodes) {
+    if (n["id"] == first_id) {
+      first_has_prompt = n.contains("prompt");
+    }
+    if (n["id"] == second_id) {
+      second_has_prompt = n.contains("prompt");
+      if (second_has_prompt) {
+        second_prompt = n["prompt"].get<std::string>();
+      }
+    }
+  }
+  CHECK(!first_has_prompt);
+  CHECK(second_has_prompt);
+  CHECK(second_prompt == words->str());
+}
+
+TEST(composition, a_video_generate_node_keeps_first_and_last_in_order)
+{
+  auto root = test::temp_dir("gen-video-node");
+  for (const char* f : {H3_WHOLE_FILES("FL2VA")}) {
+    const fs::path file = root / "models" / f;
+    fs::create_directories(file.parent_path());
+    std::ofstream(file) << "w";
+  }
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {root / "models"};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  REQUIRE(engine != nullptr);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "V.valtz", "video-node");
+  REQUIRE_OK(pid);
+  REQUIRE(write_png(root / "open.png", 16, 16, {0xff, 0, 0, 0xff}));
+  REQUIRE(write_png(root / "close.png", 16, 16, {0, 0, 0xff, 0xff}));
+  auto open = import_and_wait(ctl, *pid, root / "open.png");
+  auto close = import_and_wait(ctl, *pid, root / "close.png");
+  REQUIRE(open && close);
+  auto words = ctl.capture_prompt(*pid, "from <valtz_ref_img_0> to "
+                                  "<valtz_ref_img_1>", {}, {},
+                                  std::nullopt, "");
+  REQUIRE_OK(words);
+  auto op = [&](Json req) { return ctl.generate_node_op(*pid, req); };
+
+  auto added = op({{"action", "add"}, {"target", "video"},
+                   {"assets", {words->str(), open->str(), close->str()}}});
+  REQUIRE_OK(added);
+  const std::string id = (*added)["node"]["id"].get<std::string>();
+  REQUIRE_OK(op({{"action", "set"}, {"node", id},
+                 {"settings", {{"model", "minimax-h3-fl2va"},
+                               {"preference", "quality"},
+                               {"width", 832}, {"height", 480},
+                               {"seconds", 2.0}}}}));
+  auto started = op({{"action", "start"}, {"node", id}});
+  REQUIRE_OK(started);
+  const auto result = AssetId::parse((*started)["asset"].get<std::string>());
+  REQUIRE(result.has_value());
+  project::Project* p = ctl.project(*pid);
+  auto asset = p->asset(*result);
+  REQUIRE_OK(asset);
+  auto recipe = p->recipe(asset->recipe);
+  REQUIRE_OK(recipe);
+  std::map<std::string, std::string> inputs;
+  for (const auto& in : recipe->inputs) {
+    inputs[in.role] = in.asset.str();
+  }
+  CHECK(inputs["first"] == open->str());
+  CHECK(inputs["last"] == close->str());
+  CHECK(inputs["prompt"] == words->str());
+
+  // One picture, asked as the last only.
+  auto last_words = ctl.capture_prompt(*pid, "ending on <valtz_ref_img_0>",
+                                       {}, {}, std::nullopt, "");
+  REQUIRE_OK(last_words);
+  auto last_only = op({{"action", "add"}, {"target", "video"},
+                       {"assets", {last_words->str(), close->str()}}});
+  REQUIRE_OK(last_only);
+  const std::string last_id =
+      (*last_only)["node"]["id"].get<std::string>();
+  REQUIRE_OK(op({{"action", "set"}, {"node", last_id},
+                 {"settings", {{"model", "minimax-h3-fl2va"},
+                               {"preference", "quality"},
+                               {"width", 832}, {"height", 480},
+                               {"seconds", 2.0},
+                               {"extra", {{"keyframes", "last"}}}}}}));
+  auto last_started = op({{"action", "start"}, {"node", last_id}});
+  REQUIRE_OK(last_started);
+  const auto last_result =
+      AssetId::parse((*last_started)["asset"].get<std::string>());
+  REQUIRE(last_result.has_value());
+  auto last_asset = p->asset(*last_result);
+  REQUIRE_OK(last_asset);
+  auto last_recipe = p->recipe(last_asset->recipe);
+  REQUIRE_OK(last_recipe);
+  std::map<std::string, std::string> last_inputs;
+  for (const auto& in : last_recipe->inputs) {
+    last_inputs[in.role] = in.asset.str();
+  }
+  CHECK(last_inputs["last"] == close->str());
+  CHECK(!last_inputs.contains("first"));
+}
+
 // A generation asked as the editor asks it -- not from a node -- is
 // RECORDED as a node that ran: its prompt, its pictures in the row's
 // order with the one edited named (here the row's second), its model,
