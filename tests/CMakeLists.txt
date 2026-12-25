@@ -72,6 +72,7 @@ add_test(NAME valtz_test COMMAND valtz_test)
 if(VALTZ_BUILD_APP)
   add_executable(canvas_test
     canvas-visibility-test.swift
+    "${PROJECT_SOURCE_DIR}/app/macos/Sources/Views/CanvasGraph.swift"
     "${PROJECT_SOURCE_DIR}/app/macos/Sources/Views/CanvasGeometry.swift"
     "${PROJECT_SOURCE_DIR}/app/macos/Sources/Views/CanvasVisibilityState.swift")
   target_compile_options(canvas_test PRIVATE

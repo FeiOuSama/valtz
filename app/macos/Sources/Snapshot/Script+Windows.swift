@@ -444,6 +444,7 @@ extension AppDelegate {
             }
             var generationIDs: [String] = []
             var promptIDs: [String] = []
+            var expectedPrompts: [String: String] = [:]
             var assetIDs: [String] = []
             let generationCount = max(1, Int(
                 env["VALTZ_SNAPSHOT_CANVAS_LAYOUT_COUNT"] ?? "") ?? 3)
@@ -500,31 +501,46 @@ extension AppDelegate {
                         return
                     }
                     promptIDs.append(promptAsset)
+                    expectedPrompts[id] = promptAsset
                 }
             }
             m.show(.canvas)
             for _ in 0..<40 {
                 let missingGeneration = generationIDs.contains(where: {
-                    m.canvasNode(id: "gen:\($0)") == nil
+                    m.canvasGenerateNode($0) == nil
+                        || m.canvasNode(id: "gen:\($0)") == nil
                 })
-                let missingPrompt = promptIDs.contains(where: {
-                    m.canvasNode(id: "prompt:\($0)") == nil
-                })
+                let missingPromptLink = expectedPrompts.contains {
+                    m.canvasGenerateNode($0.key)?.prompt != $0.value
+                }
                 let missingAsset = assetIDs.contains(where: {
                     m.canvasNode(id: "asset:\($0)") == nil
                 })
-                if !missingGeneration && !missingPrompt && !missingAsset { break }
+                let visiblePrompt = promptIDs.contains(where: {
+                    m.canvasVisibleNode(id: "prompt:\($0)") != nil
+                })
+                if !missingGeneration && !missingPromptLink && !missingAsset
+                    && !visiblePrompt {
+                    break
+                }
                 try? await Task.sleep(for: .milliseconds(100))
             }
             let nodeIDs = generationIDs.map { "gen:\($0)" }
-                + promptIDs.map { "prompt:\($0)" }
                 + assetIDs.map { "asset:\($0)" }
             let nodes = nodeIDs.compactMap {
-                m.canvasNode(id: $0)
+                m.canvasVisibleNode(id: $0)
             }
             guard nodes.count == nodeIDs.count else {
                 FileHandle.standardError.write(Data(
                     "snapshot: canvas-layout setup=failed\n".utf8))
+                return
+            }
+            let visiblePromptIDs = promptIDs.map { "prompt:\($0)" }.filter {
+                m.canvasVisibleNode(id: $0) != nil
+            }
+            guard visiblePromptIDs.isEmpty else {
+                FileHandle.standardError.write(Data(
+                    "snapshot: canvas-layout assertion=failed visiblePrompts=\(visiblePromptIDs)\n".utf8))
                 return
             }
             var overlaps: [String] = []
@@ -541,7 +557,7 @@ extension AppDelegate {
                 "\($0.id)@\(Int($0.position.x)),\(Int($0.position.y))"
             }
             FileHandle.standardError.write(Data(
-                "snapshot: canvas-layout count=\(nodes.count) overlap=\(!overlaps.isEmpty) positions=\(positions) overlaps=\(overlaps) assets=\(assetIDs.count) prompts=\(promptIDs.count)\n".utf8))
+                "snapshot: canvas-layout count=\(nodes.count) overlap=\(!overlaps.isEmpty) positions=\(positions) overlaps=\(overlaps) assets=\(assetIDs.count) prompts=\(promptIDs.count) visiblePrompts=\(visiblePromptIDs)\n".utf8))
         }
         // Canvas result layout regression: a real bind node produces an
         // asset without running an engine. Put a real group near its preferred
@@ -583,17 +599,19 @@ extension AppDelegate {
                 return
             }
             m.show(.canvas)
+            let promptNodeID = "prompt:\(promptAsset)"
             let initialIDs = [
-                "gen:\(generationID)", "prompt:\(promptAsset)",
-                "asset:\(imageID)",
+                "gen:\(generationID)", "asset:\(imageID)",
             ]
             for _ in 0..<40 {
-                if initialIDs.allSatisfy({ m.canvasNode(id: $0) != nil }) {
+                if initialIDs.allSatisfy({ m.canvasNode(id: $0) != nil }),
+                   m.canvasGenerateNode(generationID)?.prompt == promptAsset {
                     break
                 }
                 try? await Task.sleep(for: .milliseconds(100))
             }
             guard initialIDs.allSatisfy({ m.canvasNode(id: $0) != nil }),
+                  m.canvasGenerateNode(generationID)?.prompt == promptAsset,
                   let generationNode = m.canvasNode(
                     id: "gen:\(generationID)") else {
                 FileHandle.standardError.write(Data(
@@ -633,10 +651,20 @@ extension AppDelegate {
                 let missingResult = m.canvasNode(id: resultNodeID) == nil
                 let staleResult = (m.canvasGenerateNode(
                     generationID)?.started?.asset ?? "") != resultAsset
-                if !missingResult && !staleResult { break }
+                let stalePrompt = m.canvasGenerateNode(
+                    generationID)?.prompt != promptAsset
+                let visiblePrompt = m.canvasVisibleNode(id: promptNodeID) != nil
+                if !missingResult && !staleResult && !stalePrompt
+                    && !visiblePrompt { break }
                 try? await Task.sleep(for: .milliseconds(100))
             }
             try? await Task.sleep(for: .milliseconds(250))
+            guard m.canvasGenerateNode(generationID)?.prompt == promptAsset,
+                  m.canvasVisibleNode(id: promptNodeID) == nil else {
+                FileHandle.standardError.write(Data(
+                    "snapshot: canvas-result-layout assertion=failed visiblePrompt=\(promptNodeID)\n".utf8))
+                return
+            }
             let finalIDs = initialIDs + [resultNodeID, blockerID]
             let nodes = finalIDs.compactMap { m.canvasNode(id: $0) }
             guard nodes.count == finalIDs.count,
@@ -1346,6 +1374,8 @@ extension AppDelegate {
                 "snapshot: canvas-multi-move selected=\(m.canvasSelected.count) firstMoved=\(firstMoved) secondMoved=\(secondMoved) persistedSecondMoved=\(persistedSecondMoved) first=\(firstPosition) second=\(secondPosition)\n".utf8))
         }
         // Canvas removal regression: use the real core's generation graph.
+        // A linked prompt is embedded now; simulate an older saved card to
+        // keep covering removal of legacy canvas state.
         if let m = model, env["VALTZ_SNAPSHOT_CANVAS_REMOVE"] != nil {
             guard let core = m.core, let projectID = m.projectId else {
                 FileHandle.standardError.write(Data(
@@ -1378,16 +1408,40 @@ extension AppDelegate {
             }
             m.show(.canvas)
             let promptNodeID = "prompt:\(promptAsset)"
-            for _ in 0..<40 where m.canvasGenerateNode(generationID) == nil
-                || m.canvasNode(id: promptNodeID) == nil {
+            for _ in 0..<40 where m.canvasGenerateNode(generationID) == nil {
                 try? await Task.sleep(for: .milliseconds(100))
             }
-            guard m.canvasGenerateNode(generationID)?.prompt == promptAsset,
-                  m.canvasNode(id: promptNodeID) != nil else {
+            guard m.canvasGenerateNode(generationID)?.prompt == promptAsset else {
                 FileHandle.standardError.write(Data(
                     "snapshot: canvas-remove setup=failed\n".utf8))
                 return
             }
+            guard !m.canvasVisibility.isNodeRemoved(promptNodeID) else {
+                FileHandle.standardError.write(Data(
+                    "snapshot: canvas-remove setup=failed alreadyRemoved\n".utf8))
+                return
+            }
+            let matching = m.canvasNodes.filter { $0.id == promptNodeID }
+            guard matching.count <= 1 else {
+                FileHandle.standardError.write(Data(
+                    "snapshot: canvas-remove setup=failed duplicateLegacyCard\n".utf8))
+                return
+            }
+            let embeddedCardAbsent = matching.isEmpty
+            // Older projects may still contain this card. Keep it in the
+            // model so the existing removal/persistence assertions remain
+            // meaningful, even though it is hidden by the new UI rules.
+            if embeddedCardAbsent {
+                m.canvasNodes.append(.prompt(
+                    promptAsset, at: CGPoint(x: 40, y: 400)))
+            }
+            guard m.canvasNodes.filter({ $0.id == promptNodeID }).count == 1,
+                  m.canvasVisibleNode(id: promptNodeID) == nil else {
+                FileHandle.standardError.write(Data(
+                    "snapshot: canvas-remove setup=failed legacyCard\n".utf8))
+                return
+            }
+            m.persistCanvas()
             m.removeCanvasNode(promptNodeID)
             m.syncCanvasNodesFromGenerateNodes()
             let memoryContains = m.canvasNode(id: promptNodeID) != nil
@@ -1402,8 +1456,14 @@ extension AppDelegate {
                     .contains(promptNodeID)
             }
             let recreated = memoryContains || persistedContains
+            guard !memoryContains, !persistedContains,
+                  removalSaved, !recreated else {
+                FileHandle.standardError.write(Data(
+                    "snapshot: canvas-remove assertion=failed memory=\(memoryContains) persisted=\(persistedContains) removalSaved=\(removalSaved) recreated=\(recreated)\n".utf8))
+                return
+            }
             FileHandle.standardError.write(Data(
-                "snapshot: canvas-remove node=\(promptNodeID) memory=\(memoryContains) persisted=\(persistedContains) removalSaved=\(removalSaved) recreated=\(recreated)\n".utf8))
+                "snapshot: canvas-remove node=\(promptNodeID) embeddedCardAbsent=\(embeddedCardAbsent) memory=\(memoryContains) persisted=\(persistedContains) removalSaved=\(removalSaved) recreated=\(recreated)\n".utf8))
             if env["VALTZ_SNAPSHOT_CANVAS_DELETE_INSPECTOR"] != nil {
                 let generationNodeID = "gen:\(generationID)"
                 guard m.canvasNode(id: generationNodeID) != nil else {

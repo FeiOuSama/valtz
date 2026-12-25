@@ -8,6 +8,13 @@ func check(_ condition: @autoclosure () -> Bool,
 
 @main
 struct CanvasVisibilityTests {
+    private struct TestGeneration: CanvasGenerateGraphNode {
+        let id: String
+        var prompt: String? = nil
+        var refs: [String] = []
+        var outputAsset: String? = nil
+    }
+
     static func main() {
         var state = CanvasVisibilityState()
         state.hide("generation-1")
@@ -157,5 +164,148 @@ struct CanvasVisibilityTests {
             occupied: [], viewport: centeredViewport)
         check(centeredSpot.x == 0 && centeredSpot.y == 0,
               "an empty viewport must keep the requested center position")
+
+        // Keep the graph and prompt-edit regressions together: these are the
+        // important boundary cases for the canvas ownership rules.
+        let image = TestGeneration(id: "image", prompt: "prompt-image",
+                                   outputAsset: "made-image")
+        let video = TestGeneration(id: "video", prompt: "prompt-video",
+                                   refs: ["made-image", "imported-image"])
+        let generations = [image, video]
+        check(CanvasGraph.isEmbeddedPrompt("prompt-image", generations: generations)
+                && !CanvasGraph.isEmbeddedPrompt(
+                    "prompt-unused", generations: generations),
+              "only generation-owned prompts are embedded")
+
+        let edges = CanvasGraph.derivedEdges(generations: generations)
+        check(!edges.contains { $0.role == "prompt" }
+                && edges.contains {
+                    $0.from == "gen:image" && $0.to == "gen:video"
+                }
+                && edges.contains {
+                    $0.from == "asset:imported-image" && $0.to == "gen:video"
+                }
+                && edges.contains {
+                    $0.from == "gen:image" && $0.to == "asset:made-image"
+                },
+              "generated inputs connect directly while other assets keep their edges")
+
+        let hiddenProducerEdges = CanvasGraph.derivedEdges(
+            generations: generations, isHidden: { $0 == "image" })
+        check(hiddenProducerEdges.contains {
+            $0.from == "asset:made-image" && $0.to == "gen:video"
+        } && !hiddenProducerEdges.contains {
+            $0.from == "gen:image" && $0.to == "gen:video"
+        }, "a hidden producer uses its visible result without a dangling direct edge")
+
+        let hiddenPromptProducer = TestGeneration(
+            id: "hidden-prompt-producer", outputAsset: "made-prompt")
+        let promptConsumer = TestGeneration(
+            id: "prompt-consumer", prompt: "made-prompt")
+        let hiddenPromptGenerations = [hiddenPromptProducer, promptConsumer]
+        let absentPromptEdges = CanvasGraph.derivedEdges(
+            generations: hiddenPromptGenerations,
+            isHidden: { $0 == "hidden-prompt-producer" }, visibleAssets: [])
+        let visiblePromptEdges = CanvasGraph.derivedEdges(
+            generations: hiddenPromptGenerations,
+            isHidden: { $0 == "hidden-prompt-producer" },
+            visibleAssets: ["made-prompt"])
+        check(!absentPromptEdges.contains { $0.role == "prompt" }
+                && visiblePromptEdges.contains {
+                    $0.from == "asset:made-prompt" && $0.to == "gen:prompt-consumer"
+                },
+              "hidden prompt fallbacks never target a missing asset card")
+
+        let externalPrompt = TestGeneration(
+            id: "external-consumer", prompt: "external-prompt")
+        let visibleExternalEdges = CanvasGraph.derivedEdges(
+            generations: [externalPrompt], visibleAssets: ["external-prompt"])
+        let absentExternalEdges = CanvasGraph.derivedEdges(
+            generations: [externalPrompt], visibleAssets: [])
+        check(visibleExternalEdges.contains {
+            $0.from == "asset:external-prompt"
+                && $0.to == "gen:external-consumer" && $0.role == "prompt"
+        } && !absentExternalEdges.contains { $0.role == "prompt" },
+              "only a visible external prompt asset gets a prompt edge")
+
+        let removedResultEdges = CanvasGraph.derivedEdges(
+            generations: generations, visibleAssets: [])
+        check(!removedResultEdges.contains {
+            $0.from == "gen:image" && $0.to == "asset:made-image"
+        }, "a removed result card must not leave a dangling made edge")
+
+        let bind = TestGeneration(id: "bind", outputAsset: "made-prompt")
+        let consumer = TestGeneration(id: "consumer", prompt: "made-prompt")
+        check(CanvasGraph.derivedEdges(generations: [bind, consumer]).contains {
+            $0.from == "gen:bind" && $0.to == "gen:consumer" && $0.role == "prompt"
+        }, "a generated prompt connects its producer to the consumer")
+
+        let selfReference = TestGeneration(id: "self", refs: ["made-self"],
+                                           outputAsset: "made-self")
+        let selfEdges = CanvasGraph.derivedEdges(generations: [selfReference])
+        check(!selfEdges.contains { $0.from == $0.to }
+                && !selfEdges.contains {
+                    $0.from == "asset:made-self" && $0.to == "gen:self"
+                }, "a self-reference must not form a cycle")
+
+        let identityConflict = CanvasPromptEdit.decide(
+            expectedPromptID: "old", expectedText: "draft",
+            freshPromptID: "new", freshText: "external")
+        let textConflict = CanvasPromptEdit.decide(
+            expectedPromptID: "same", expectedText: "old",
+            freshPromptID: "same", freshText: "external")
+        let unreadable = CanvasPromptEdit.decide(
+            expectedPromptID: "same", expectedText: "old",
+            freshPromptID: "same", freshText: nil)
+        let inconsistentSnapshot = CanvasPromptEdit.decide(
+            expectedPromptID: nil, expectedText: "stale",
+            freshPromptID: nil, freshText: "")
+        var editor = CanvasPromptEditorState()
+        editor.load(CanvasPromptEdit.Snapshot(promptID: "same", text: "old"))
+        editor.edit(to: "local")
+        editor.conflicted(CanvasPromptConflict(
+            node: CanvasPromptEdit.Snapshot(promptID: "new", text: "external"),
+            pending: nil))
+        editor.edit(to: "local+")
+        let conflictLatched = editor.conflict != nil
+            && editor.acknowledged == CanvasPromptEdit.Snapshot(
+                promptID: "same", text: "old") && editor.draft == "local+"
+        let externalAvailable = editor.externalResolution()?.promptID == "new"
+        let externalResolved = editor.useExternal()
+            && editor.conflict == nil && editor.draft == "external"
+        check(identityConflict == .conflict(promptID: "new")
+                && textConflict == .conflict(promptID: "same")
+                && unreadable == .conflict(promptID: "same")
+                && inconsistentSnapshot == .conflict(promptID: nil)
+                && conflictLatched && externalAvailable && externalResolved,
+              "identity, text, and read failures cannot authorize stale writes")
+
+        let reusePending = CanvasPromptEdit.decide(
+            expectedPromptID: nil, expectedText: "", freshPromptID: nil,
+            freshText: "", pendingPromptID: "pending",
+            pendingExpectedText: "a", pendingFreshText: "a")
+        let externalPending = CanvasPromptEdit.decide(
+            expectedPromptID: nil, expectedText: "", freshPromptID: nil,
+            freshText: "", pendingPromptID: "pending",
+            pendingExpectedText: "a", pendingFreshText: "external")
+        let linkedPending = CanvasPromptEdit.decide(
+            expectedPromptID: nil, expectedText: "", freshPromptID: "pending",
+            freshText: "external", pendingPromptID: "pending")
+        var pendingEditor = CanvasPromptEditorState()
+        pendingEditor.load(CanvasPromptEdit.Snapshot(promptID: nil, text: ""))
+        pendingEditor.conflicted(CanvasPromptConflict(
+            node: CanvasPromptEdit.Snapshot(promptID: nil, text: ""),
+            pending: CanvasPromptEdit.Snapshot(
+                promptID: "pending", text: "external")))
+        pendingEditor.edit(to: "local+")
+        let pendingRecoveryAvailable = pendingEditor.conflict != nil
+            && pendingEditor.pendingResolution()?.text == "external"
+        let externalFallbackResolved = pendingEditor.useExternal()
+            && pendingEditor.conflict == nil
+        check(reusePending == .write(promptID: "pending")
+                && externalPending == .conflict(promptID: nil)
+                && linkedPending == .conflict(promptID: "pending")
+                && pendingRecoveryAvailable && externalFallbackResolved,
+              "pending assets retry only while their last written text is intact")
     }
 }

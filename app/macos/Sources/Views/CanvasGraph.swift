@@ -1,0 +1,226 @@
+import Foundation
+
+/// The generation fields needed to derive canvas connections. Keeping this
+/// protocol small lets the graph rules be tested without loading AppKit.
+protocol CanvasGenerateGraphNode {
+    var id: String { get }
+    var prompt: String? { get }
+    var refs: [String] { get }
+    var outputAsset: String? { get }
+}
+
+struct CanvasEdge: Identifiable, Hashable {
+    let id: String
+    let from: String
+    let to: String
+    let role: String
+}
+
+enum CanvasGraph {
+    /// A prompt owned by a generation is edited inside that generation, not
+    /// as an independent canvas card.
+    static func isEmbeddedPrompt<N: CanvasGenerateGraphNode>(
+        _ assetID: String?, generations: [N]) -> Bool {
+        guard let assetID else { return false }
+        return generations.contains { $0.prompt == assetID }
+    }
+
+    /// Derive the visible graph. A reference produced by another generation
+    /// connects the two generation cards directly; an imported/reference
+    /// asset keeps its own card and edge. Every made result also has an edge
+    /// from its producer so the result card is not isolated.
+    static func derivedEdges<N: CanvasGenerateGraphNode>(
+        generations: [N],
+        isHidden: (String) -> Bool = { _ in false },
+        visibleAssets: Set<String>? = nil,
+        roleForReference: (N, String) -> String? = { _, _ in nil }) -> [CanvasEdge] {
+        var out: [CanvasEdge] = []
+        // `nil` is the pure-graph legacy mode used by callers that do not
+        // have a board. The app passes the actual visible asset-card IDs so
+        // removed cards never leave dangling edges.
+        let hasVisibleAsset: (String) -> Bool = {
+            visibleAssets?.contains($0) ?? true
+        }
+        for gen in generations where !isHidden(gen.id) {
+            let to = "gen:\(gen.id)"
+            for ref in gen.refs {
+                // A node cannot meaningfully reference its own result. Apart
+                // from being invalid input, that would make a two-edge cycle
+                // with the made edge below.
+                guard ref != gen.outputAsset else { continue }
+                let source = generations.first {
+                    $0.id != gen.id && $0.outputAsset == ref
+                        && !isHidden($0.id)
+                }
+                if let source {
+                    out.append(CanvasEdge(
+                        id: "edge:ref:\(gen.id):\(ref)",
+                        from: "gen:\(source.id)", to: to,
+                        role: roleForReference(gen, ref) ?? "reference"))
+                } else if hasVisibleAsset(ref) {
+                    out.append(CanvasEdge(
+                        id: "edge:ref:\(gen.id):\(ref)",
+                        from: "asset:\(ref)", to: to,
+                        role: roleForReference(gen, ref) ?? "reference"))
+                }
+            }
+            if let prompt = gen.prompt, prompt != gen.outputAsset {
+                let producers = generations.filter {
+                    $0.id != gen.id && $0.outputAsset == prompt
+                }
+                if let source = producers.first(where: { !isHidden($0.id) }) {
+                    out.append(CanvasEdge(
+                        id: "edge:prompt:\(gen.id):\(prompt)",
+                        from: "gen:\(source.id)", to: to, role: "prompt"))
+                } else if hasVisibleAsset(prompt)
+                            && (visibleAssets != nil || !producers.isEmpty) {
+                    // The producer's card is hidden, but its made result asset
+                    // can still be visible. An independently visible prompt
+                    // asset also keeps its dependency without a producer.
+                    out.append(CanvasEdge(
+                        id: "edge:prompt:\(gen.id):\(prompt)",
+                        from: "asset:\(prompt)", to: to, role: "prompt"))
+                }
+            }
+            if let made = gen.outputAsset, hasVisibleAsset(made) {
+                out.append(CanvasEdge(
+                    id: "edge:made:\(gen.id):\(made)",
+                    from: "gen:\(gen.id)", to: "asset:\(made)", role: "made"))
+            }
+        }
+        return out
+    }
+}
+
+/// The decision for one prompt edit. The editor supplies the identity and
+/// text it last displayed; Core may have changed since then.
+enum CanvasPromptEdit {
+    enum Decision: Equatable {
+        case write(promptID: String?)
+        case conflict(promptID: String?)
+    }
+
+    struct Snapshot: Equatable {
+        var promptID: String?
+        /// nil means that the asset exists but its text could not be read.
+        /// An absent prompt is represented by `nil` ID and an empty string.
+        var text: String?
+    }
+
+    struct PendingAsset: Equatable {
+        var id: String
+        /// The last text known to have been written by this editor.
+        var expectedText: String
+    }
+
+    static func decide(
+        expectedPromptID: String?,
+        expectedText: String,
+        freshPromptID: String?,
+        freshText: String?,
+        pendingPromptID: String? = nil,
+        pendingExpectedText: String? = nil,
+        pendingFreshText: String? = nil
+    ) -> Decision {
+        // An absent prompt has an empty snapshot. Reject inconsistent input
+        // rather than treating a stale nonempty text as an unlinked prompt.
+        guard expectedPromptID != nil || expectedText.isEmpty else {
+            return .conflict(promptID: freshPromptID)
+        }
+        if let freshPromptID {
+            // An unreadable asset is not an empty prompt. Never turn that
+            // state into permission to overwrite it.
+            guard let freshText else {
+                return .conflict(promptID: freshPromptID)
+            }
+            // If our first link actually succeeded, the node now names our
+            // pending asset. Reuse it only while its text is still the last
+            // text we wrote; an external edit remains a conflict.
+            if expectedPromptID == nil, pendingPromptID == freshPromptID,
+               let pendingExpectedText, freshText == pendingExpectedText {
+                return .write(promptID: freshPromptID)
+            }
+            guard freshPromptID == expectedPromptID,
+                  freshText == expectedText else {
+                return .conflict(promptID: freshPromptID)
+            }
+            return .write(promptID: freshPromptID)
+        }
+        // With no linked prompt there is no asset to read. Require the
+        // explicit empty snapshot so a failed node/asset read cannot look like
+        // an unlinked, empty prompt.
+        guard expectedPromptID == nil, freshText?.isEmpty == true else {
+            return .conflict(promptID: nil)
+        }
+        if let pendingPromptID {
+            // The first create/link sequence may have failed after creating
+            // an asset. Reuse that asset only if its last known text is still
+            // intact; otherwise a later draft could overwrite an external edit.
+            guard let pendingExpectedText, let pendingFreshText,
+                  pendingFreshText == pendingExpectedText else {
+                return .conflict(promptID: nil)
+            }
+            return .write(promptID: pendingPromptID)
+        }
+        return .write(promptID: nil)
+    }
+}
+
+struct CanvasPromptConflict: Equatable {
+    /// The freshly read generation snapshot, when one is available.
+    var node: CanvasPromptEdit.Snapshot?
+    /// For an unlinked generation, the externally edited pending asset. This
+    /// gives the UI a safe recovery action that does not overwrite its text.
+    var pending: CanvasPromptEdit.Snapshot?
+}
+
+struct CanvasPromptEditorState: Equatable {
+    var draft = ""
+    var acknowledged: CanvasPromptEdit.Snapshot?
+    var conflict: CanvasPromptConflict?
+
+    mutating func load(_ snapshot: CanvasPromptEdit.Snapshot) {
+        draft = snapshot.text ?? ""
+        acknowledged = snapshot
+        conflict = nil
+    }
+
+    /// The TextField/Binding path deliberately does not resolve a conflict.
+    /// Only an explicit recovery action may replace the draft or acknowledgement.
+    mutating func edit(to value: String) {
+        draft = value
+    }
+
+    mutating func save(_ snapshot: CanvasPromptEdit.Snapshot) {
+        load(snapshot)
+    }
+
+    mutating func conflicted(_ value: CanvasPromptConflict) {
+        conflict = value
+    }
+
+    func externalResolution() -> CanvasPromptEdit.Snapshot? {
+        guard let node = conflict?.node, node.text != nil else { return nil }
+        return node
+    }
+
+    func pendingResolution() -> CanvasPromptEdit.Snapshot? {
+        guard let pending = conflict?.pending, pending.text != nil else {
+            return nil
+        }
+        return pending
+    }
+
+    @discardableResult
+    mutating func useExternal() -> Bool {
+        guard let snapshot = externalResolution() else { return false }
+        load(snapshot)
+        return true
+    }
+}
+
+enum CanvasGenerationPromptUpdate {
+    case saved(CanvasPromptEdit.Snapshot)
+    case conflict(CanvasPromptConflict)
+    case failed
+}

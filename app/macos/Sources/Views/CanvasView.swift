@@ -48,13 +48,6 @@ struct CanvasNode: Identifiable, Hashable {
     }
 }
 
-struct CanvasEdge: Identifiable, Hashable {
-    let id: String
-    let from: String
-    let to: String
-    let role: String
-}
-
 struct CanvasConnectionDraft: Hashable {
     let from: String
     var current: CGPoint
@@ -73,6 +66,7 @@ extension AppModel {
         canvasPersistedState = nil
         canvasManualEdges = []
         canvasGenerateNodes = []
+        canvasPendingPromptAssets = [:]
         canvasVisibility = CanvasVisibilityState()
         canvasZoom = 1
         canvasOffset = .zero
@@ -383,6 +377,11 @@ extension AppModel {
 
     var canvasVisibleNodes: [CanvasNode] {
         canvasNodes.filter { node in
+            if node.kind == .prompt,
+               CanvasGraph.isEmbeddedPrompt(node.assetId,
+                                            generations: canvasGenerateNodes) {
+                return false
+            }
             let generationID = node.kind == .generation ? node.generateNodeId : nil
             return canvasVisibility.isVisible(generationID: generationID)
                 && !canvasVisibility.isNodeRemoved(node.id)
@@ -391,6 +390,11 @@ extension AppModel {
 
     func canvasVisibleNode(id: String) -> CanvasNode? {
         guard let node = canvasNode(id: id) else { return nil }
+        if node.kind == .prompt,
+           CanvasGraph.isEmbeddedPrompt(node.assetId,
+                                        generations: canvasGenerateNodes) {
+            return nil
+        }
         let generationID = node.kind == .generation ? node.generateNodeId : nil
         return canvasVisibility.isVisible(generationID: generationID)
             && !canvasVisibility.isNodeRemoved(node.id) ? node : nil
@@ -418,6 +422,9 @@ extension AppModel {
     func syncCanvasNodesFromGenerateNodes() {
         // Generation nodes and their inputs/results become canvas nodes;
         // positions already on the board stay where the user put them.
+        // Prompts are edited inside their generation. Legacy prompt cards
+        // remain in persisted state for compatibility, but are hidden by
+        // canvasVisibleNodes and never auto-created here.
         rememberCanvasGenerationPositions()
         canvasVisibility.reconcile(
             availableIDs: Set(canvasGenerateNodes.map(\.id)))
@@ -437,16 +444,6 @@ extension AppModel {
                             ?? CGPoint(x: 240, y: 240), size: size)
                     canvasNodes.append(.generation(gen.id, at: spot))
                 }
-            }
-            if let prompt = gen.prompt,
-               canvasNode(id: "prompt:\(prompt)") == nil,
-               !canvasVisibility.isNodeRemoved("prompt:\(prompt)"),
-               let genNode = canvasNode(id: "gen:\(gen.id)") {
-                let preferred = CGPoint(x: genNode.position.x - 340,
-                                        y: genNode.position.y)
-                let spot = canvasFreeSpot(
-                    near: preferred, size: CGSize(width: 260, height: 160))
-                canvasNodes.append(.prompt(prompt, at: spot))
             }
             for ref in gen.refs where canvasNode(id: "asset:\(ref)") == nil
                 && !canvasVisibility.isNodeRemoved("asset:\(ref)") {
@@ -470,6 +467,9 @@ extension AppModel {
             }
         }
         let live = Set(canvasGenerateNodes.map(\.id))
+        canvasPendingPromptAssets = canvasPendingPromptAssets.filter {
+            live.contains($0.key)
+        }
         let removedGenerationIDs = Set(canvasNodes.filter {
             $0.kind == .generation &&
                 ($0.generateNodeId.map { !live.contains($0) } ?? true)
@@ -718,6 +718,7 @@ extension AppModel {
             canvasVisibility.hide(gen)
             canvasSelected.remove(id)
             canvasInspectorOpen = false
+            canvasPendingPromptAssets.removeValue(forKey: gen)
             persistCanvas()
             return
         }
@@ -858,6 +859,256 @@ extension AppModel {
         reloadCanvasGenerateNodes()
     }
 
+    private func canvasPromptSnapshot(
+        _ gen: GenerateNodeDTO
+    ) -> CanvasPromptEdit.Snapshot {
+        guard let promptID = gen.prompt else {
+            return CanvasPromptEdit.Snapshot(promptID: nil, text: "")
+        }
+        return CanvasPromptEdit.Snapshot(
+            promptID: promptID, text: asset(id: promptID)?.text)
+    }
+
+    private func refreshCanvasAssetsIfNeeded(
+        core: CoreService, projectId: String
+    ) -> Bool {
+        let revision = core.assetsRevision(project: projectId)
+        if assetsRead == nil || revision != assetsRead {
+            reloadAssets()
+        }
+        guard let read = assetsRead,
+              core.assetsRevision(project: projectId) == read else {
+            return false
+        }
+        return true
+    }
+
+    /// Edit the prompt owned by a generation. The editor supplies the last
+    /// snapshot it displayed; both that node and its asset are re-read before
+    /// a write. A failed first create/link keeps the new asset and its last
+    /// written text so the next commit can retry without losing a draft.
+    @discardableResult
+    func setCanvasGenerationPrompt(
+        _ nodeId: String, _ text: String,
+        expectedPromptID: String?, expectedText: String
+    ) -> CanvasGenerationPromptUpdate {
+        guard let core, let projectId,
+              refreshCanvasAssetsIfNeeded(core: core, projectId: projectId) else {
+            return .failed
+        }
+        let got = core.generateNode(project: projectId, "get", ["node": nodeId])
+        guard got.ok,
+              let payload = got.payload["node"] as? [String: Any],
+              let fresh = DTO.decode(GenerateNodeDTO.self, payload) else {
+            reloadCanvasGenerateNodes()
+            return .failed
+        }
+        // Keep the observable model in sync even when this edit is rejected;
+        // in particular, an externally started node must become frozen.
+        adoptCanvasGeneration(fresh)
+        let freshSnapshot = canvasPromptSnapshot(fresh)
+        guard fresh.started == nil else {
+            return .conflict(CanvasPromptConflict(node: freshSnapshot, pending: nil))
+        }
+
+        let pending = canvasPendingPromptAssets[nodeId]
+        let pendingAsset = pending.flatMap { asset(id: $0.id) }
+        let decision = CanvasPromptEdit.decide(
+            expectedPromptID: expectedPromptID, expectedText: expectedText,
+            freshPromptID: fresh.prompt, freshText: freshSnapshot.text,
+            pendingPromptID: pending?.id,
+            pendingExpectedText: pending?.expectedText,
+            pendingFreshText: pendingAsset?.text)
+        guard case .write(let decidedID) = decision else {
+            reloadAssets(force: true)
+            flash(String(localized: "Prompt changed elsewhere; your draft was kept."),
+                  level: .warning)
+            // Keep the local draft latched. If only our pending asset changed,
+            // expose that asset as an explicit, non-destructive recovery path.
+            let pendingSnapshot = fresh.prompt == nil
+                ? pending.map {
+                    CanvasPromptEdit.Snapshot(promptID: $0.id,
+                                              text: pendingAsset?.text)
+                } : nil
+            return .conflict(CanvasPromptConflict(
+                node: freshSnapshot, pending: pendingSnapshot))
+        }
+        if fresh.prompt == nil && text.isEmpty {
+            canvasPendingPromptAssets.removeValue(forKey: nodeId)
+            return .saved(freshSnapshot)
+        }
+
+        let promptID: String
+        if let decidedID {
+            promptID = decidedID
+        } else {
+            let made = core.newPrompt(project: projectId)
+            guard made.ok, let madeID = made["asset"] as? String else {
+                flash(made.message, level: .error)
+                reloadAssets()
+                return .failed
+            }
+            promptID = madeID
+            canvasPendingPromptAssets[nodeId] =
+                CanvasPromptEdit.PendingAsset(id: madeID, expectedText: "")
+            guard refreshCanvasAssetsIfNeeded(core: core, projectId: projectId) else {
+                return .failed
+            }
+        }
+
+        // Avoid a redundant write, including when a previous link actually
+        // succeeded even though its reply was lost.
+        if fresh.prompt == promptID, freshSnapshot.text == text {
+            canvasPendingPromptAssets.removeValue(forKey: nodeId)
+            return .saved(freshSnapshot)
+        }
+
+        // Write before linking a newly created prompt: Core refuses to edit a
+        // prompt that is already in use. Re-check the target immediately before
+        // writing so an external edit is not silently replaced.
+        guard refreshCanvasAssetsIfNeeded(core: core, projectId: projectId),
+              let targetAsset = asset(id: promptID),
+              let actualText = targetAsset.text else {
+            reloadAssets(force: true)
+            return .failed
+        }
+        let expectedTargetText = fresh.prompt == promptID
+            ? freshSnapshot.text : pending?.expectedText ?? ""
+        guard actualText == expectedTargetText else {
+            reloadAssets(force: true)
+            return .failed
+        }
+        let written = core.setPromptText(
+            project: projectId, asset: promptID, text: text)
+        guard written.ok else {
+            flash(written.message, level: .error)
+            reloadAssets(force: true)
+            return .failed
+        }
+        if fresh.prompt == nil {
+            canvasPendingPromptAssets[nodeId] =
+                CanvasPromptEdit.PendingAsset(id: promptID, expectedText: text)
+        }
+
+        if fresh.prompt != promptID {
+            let linked = core.generateNode(
+                project: projectId, "link",
+                ["node": nodeId, "asset": promptID])
+            guard linked.ok else {
+                flash(linked.message, level: .error)
+                reloadAssets(force: true)
+                let latest = readCanvasGeneration(nodeId, core: core,
+                                                  projectId: projectId)
+                if let latest {
+                    let latestSnapshot = canvasPromptSnapshot(latest)
+                    if latest.prompt == promptID, latestSnapshot.text == text {
+                        canvasPendingPromptAssets.removeValue(forKey: nodeId)
+                        return .saved(latestSnapshot)
+                    }
+                    if latest.prompt != nil || latest.started != nil {
+                        canvasPendingPromptAssets.removeValue(forKey: nodeId)
+                        return .conflict(CanvasPromptConflict(
+                            node: latestSnapshot, pending: nil))
+                    }
+                }
+                // The node is still unlinked. Keep the pending asset and its
+                // expected text; the next commit can reuse it.
+                return .failed
+            }
+        }
+
+        canvasPendingPromptAssets.removeValue(forKey: nodeId)
+        reloadAssets()
+        return .saved(CanvasPromptEdit.Snapshot(promptID: promptID, text: text))
+    }
+
+    /// Resolve a pending-asset conflict by linking the existing asset without
+    /// writing to it. This preserves an external edit while giving the user an
+    /// explicit way out of the latched local draft.
+    @discardableResult
+    func resolveCanvasPendingPrompt(_ nodeId: String) -> CanvasGenerationPromptUpdate {
+        guard let core, let projectId,
+              let pending = canvasPendingPromptAssets[nodeId],
+              refreshCanvasAssetsIfNeeded(core: core, projectId: projectId),
+              let pendingAsset = asset(id: pending.id),
+              let text = pendingAsset.text else {
+            reloadAssets(force: true)
+            return .failed
+        }
+        let got = core.generateNode(project: projectId, "get", ["node": nodeId])
+        guard got.ok,
+              let payload = got.payload["node"] as? [String: Any],
+              let fresh = DTO.decode(GenerateNodeDTO.self, payload) else {
+            reloadCanvasGenerateNodes()
+            return .failed
+        }
+        adoptCanvasGeneration(fresh)
+        let snapshot = canvasPromptSnapshot(fresh)
+        if fresh.started != nil
+            || (fresh.prompt != nil && fresh.prompt != pending.id) {
+            return .conflict(CanvasPromptConflict(node: snapshot, pending: nil))
+        }
+        if fresh.prompt == pending.id {
+            guard snapshot.text != nil else { return .failed }
+            canvasPendingPromptAssets.removeValue(forKey: nodeId)
+            reloadAssets()
+            return .saved(snapshot)
+        }
+
+        let linked = core.generateNode(
+            project: projectId, "link",
+            ["node": nodeId, "asset": pending.id])
+        guard linked.ok else {
+            flash(linked.message, level: .error)
+            reloadAssets(force: true)
+            if let latest = readCanvasGeneration(nodeId, core: core,
+                                                 projectId: projectId) {
+                let latestSnapshot = canvasPromptSnapshot(latest)
+                if latest.prompt == pending.id, latestSnapshot.text != nil {
+                    canvasPendingPromptAssets.removeValue(forKey: nodeId)
+                    return .saved(latestSnapshot)
+                }
+                if latest.prompt != nil || latest.started != nil {
+                    return .conflict(CanvasPromptConflict(
+                        node: latestSnapshot, pending: nil))
+                }
+            }
+            return .failed
+        }
+        canvasPendingPromptAssets.removeValue(forKey: nodeId)
+        reloadAssets()
+        return .saved(CanvasPromptEdit.Snapshot(
+            promptID: pending.id, text: text))
+    }
+
+    /// Forget only the editor's retry metadata. The asset itself is left in
+    /// Core; this is used when the user explicitly chooses the fresh node
+    /// snapshot instead of the pending asset.
+    func forgetCanvasPendingPrompt(_ nodeId: String) {
+        canvasPendingPromptAssets.removeValue(forKey: nodeId)
+    }
+
+    private func adoptCanvasGeneration(_ gen: GenerateNodeDTO) {
+        if let index = canvasGenerateNodes.firstIndex(where: { $0.id == gen.id }) {
+            canvasGenerateNodes[index] = gen
+        } else {
+            canvasGenerateNodes.append(gen)
+        }
+    }
+
+    private func readCanvasGeneration(
+        _ nodeId: String, core: CoreService, projectId: String
+    ) -> GenerateNodeDTO? {
+        let got = core.generateNode(project: projectId, "get", ["node": nodeId])
+        guard got.ok,
+              let payload = got.payload["node"] as? [String: Any],
+              let gen = DTO.decode(GenerateNodeDTO.self, payload) else {
+            return nil
+        }
+        adoptCanvasGeneration(gen)
+        return gen
+    }
+
     func startCanvasGeneration(_ nodeId: String) {
         guard let core, let projectId else { return }
         let r = core.generateNode(project: projectId, "start",
@@ -936,24 +1187,22 @@ extension AppModel {
     }
 
     func canvasDerivedEdges() -> [CanvasEdge] {
-        var out: [CanvasEdge] = []
-        for gen in canvasGenerateNodes {
-            guard !canvasVisibility.isHidden(gen.id) else { continue }
-            let to = "gen:\(gen.id)"
-            if let prompt = gen.prompt {
-                out.append(CanvasEdge(id: "edge:prompt:\(gen.id)",
-                                      from: "prompt:\(prompt)", to: to,
-                                      role: "prompt"))
+        let visibleAssets = Set(canvasVisibleNodes.compactMap { node -> String? in
+            guard node.kind == .asset, let assetId = node.assetId else {
+                return nil
             }
-            for ref in gen.refs {
-                out.append(CanvasEdge(
-                    id: "edge:ref:\(gen.id):\(ref)",
-                    from: "asset:\(ref)", to: to,
-                    role: canvasRole(assetId: ref, in: gen) ?? "reference"))
-            }
-        }
-        return out
+            return assetId
+        })
+        return CanvasGraph.derivedEdges(
+            generations: canvasGenerateNodes,
+            isHidden: { canvasVisibility.isHidden($0) },
+            visibleAssets: visibleAssets,
+            roleForReference: { canvasRole(assetId: $1, in: $0) })
     }
+}
+
+extension GenerateNodeDTO: CanvasGenerateGraphNode {
+    var outputAsset: String? { started?.asset }
 }
 
 // MARK: - Canvas view
@@ -1582,9 +1831,9 @@ private struct CanvasGenerationNode: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if let prompt = gen.prompt, let asset = model.asset(id: prompt) {
-                    Text(asset.name)
+                    Text(asset.text ?? asset.name)
                         .font(.caption)
-                        .lineLimit(1)
+                        .lineLimit(3)
                 } else {
                     Text(String(localized: "No prompt connected"))
                         .font(.caption)
@@ -1660,8 +1909,91 @@ private struct CanvasGenerationInspector: View {
     @State private var seedText = ""
     @State private var preference = "balanced"
     @State private var keyframes = ""
+    @State private var promptEditor = CanvasPromptEditorState()
+    @FocusState private var promptFocused: Bool
 
-    private var frozen: Bool { gen.started != nil }
+    private var frozen: Bool { currentGeneration.started != nil }
+
+    private var currentGeneration: GenerateNodeDTO {
+        model.canvasGenerateNode(gen.id) ?? gen
+    }
+
+    private var promptDraft: String { promptEditor.draft }
+    private var acknowledgedPrompt: CanvasPromptEdit.Snapshot? {
+        promptEditor.acknowledged
+    }
+    private var promptBinding: Binding<String> {
+        Binding(
+            get: { promptEditor.draft },
+            set: { promptEditor.edit(to: $0) })
+    }
+
+    private func promptSnapshot(
+        for generation: GenerateNodeDTO
+    ) -> CanvasPromptEdit.Snapshot {
+        guard let promptID = generation.prompt else {
+            return CanvasPromptEdit.Snapshot(promptID: nil, text: "")
+        }
+        return CanvasPromptEdit.Snapshot(
+            promptID: promptID, text: model.asset(id: promptID)?.text)
+    }
+
+    private func adoptPromptSnapshot(_ snapshot: CanvasPromptEdit.Snapshot) {
+        promptEditor.load(snapshot)
+    }
+
+    /// A model refresh never overwrites an active or unsaved local draft.
+    /// The next commit re-reads Core and either saves that draft or latches a
+    /// conflict for explicit recovery.
+    private func syncPromptFromModel() {
+        guard promptEditor.conflict == nil else { return }
+        guard let acknowledged = acknowledgedPrompt else {
+            adoptPromptSnapshot(promptSnapshot(for: currentGeneration))
+            return
+        }
+        let hasUnsavedDraft = acknowledged.text.map {
+            promptEditor.draft != $0
+        } ?? false
+        if promptFocused || hasUnsavedDraft {
+            return
+        }
+        let snapshot = promptSnapshot(for: currentGeneration)
+        guard snapshot.text != nil else { return }
+        adoptPromptSnapshot(snapshot)
+    }
+
+    /// Commit on focus loss or Run, rather than writing every keystroke. This
+    /// keeps rapid typing in one local draft and makes a failed first link
+    /// retryable without creating another prompt asset.
+    @discardableResult
+    private func commitPromptDraft() -> Bool {
+        guard !frozen else { return true }
+        guard promptEditor.conflict == nil else { return false }
+        guard let acknowledged = acknowledgedPrompt,
+              let expectedText = acknowledged.text else {
+            syncPromptFromModel()
+            return false
+        }
+        let result = model.setCanvasGenerationPrompt(
+            gen.id, promptDraft,
+            expectedPromptID: acknowledged.promptID,
+            expectedText: expectedText)
+        switch result {
+        case .saved(let snapshot):
+            guard snapshot.text != nil else { return false }
+            adoptPromptSnapshot(snapshot)
+            return true
+        case .conflict(let conflict):
+            // Typing never clears this latch. Only the explicit recovery
+            // buttons below can resolve it.
+            promptEditor.conflicted(conflict)
+            return false
+        case .failed:
+            // Keep both the draft and the last acknowledged snapshot so a
+            // later commit can retry or detect an external edit.
+            return false
+        }
+    }
 
     private var modelOptions: [CatalogModel] {
         let wanted: Set<String>
@@ -1682,6 +2014,49 @@ private struct CanvasGenerationInspector: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text(String(localized: "Generation settings"))
                     .font(.subheadline.weight(.semibold))
+                Text(String(localized: "Prompt"))
+                    .font(.headline)
+                ZStack(alignment: .topLeading) {
+                    if promptDraft.isEmpty {
+                        Text(String(localized: "Type a prompt…"))
+                            .font(.caption)
+                            .foregroundStyle(.tertiary)
+                            .padding(4)
+                            .allowsHitTesting(false)
+                    }
+                    TextEditor(text: promptBinding)
+                        .font(.caption)
+                        .frame(minHeight: 72, maxHeight: 144)
+                        .scrollContentBackground(.hidden)
+                        .focused($promptFocused)
+                    if let conflict = promptEditor.conflict {
+                        if conflict.pending != nil {
+                            Button(String(localized: "Use Pending Asset")) {
+                                switch model.resolveCanvasPendingPrompt(gen.id) {
+                                case .saved(let snapshot):
+                                    guard snapshot.text != nil else { return }
+                                    adoptPromptSnapshot(snapshot)
+                                case .conflict(let newConflict):
+                                    promptEditor.conflicted(newConflict)
+                                case .failed:
+                                    break
+                                }
+                            }
+                            .font(.caption)
+                            .disabled(promptEditor.pendingResolution() == nil)
+                        }
+                        if conflict.node?.text != nil {
+                            Button(String(localized: "Use External Prompt")) {
+                                if promptEditor.useExternal() {
+                                    model.forgetCanvasPendingPrompt(gen.id)
+                                }
+                            }
+                            .font(.caption)
+                            .disabled(promptEditor.externalResolution() == nil)
+                        }
+                    }
+                }
+                .disabled(frozen)
                 Picker(String(localized: "Model"), selection: $localModel) {
                     Text(String(localized: "Auto")).tag("")
                     ForEach(modelOptions) { m in
@@ -1792,6 +2167,7 @@ private struct CanvasGenerationInspector: View {
                 Spacer()
                 if gen.started == nil {
                     Button(String(localized: "Run")) {
+                        guard commitPromptDraft() else { return }
                         model.startCanvasGeneration(gen.id)
                     }
                     .buttonStyle(.borderedProminent)
@@ -1806,6 +2182,11 @@ private struct CanvasGenerationInspector: View {
         .task(id: gen.id) { loadFields(gen) }
         .onChange(of: gen) { oldGen, newGen in
             syncFields(from: oldGen, to: newGen)
+            syncPromptFromModel()
+        }
+        .onChange(of: model.assets) { _, _ in syncPromptFromModel() }
+        .onChange(of: promptFocused) { _, focused in
+            if !focused { _ = commitPromptDraft() }
         }
     }
 
@@ -1817,6 +2198,7 @@ private struct CanvasGenerationInspector: View {
         seedText = gen.seed >= 0 ? String(gen.seed) : ""
         preference = gen.preference
         keyframes = gen.extra?.keyframes ?? ""
+        adoptPromptSnapshot(promptSnapshot(for: gen))
     }
 
     private func syncFields(from oldGen: GenerateNodeDTO,

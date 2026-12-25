@@ -127,6 +127,10 @@ final class AppModel: TuningHost {
     var canvasNodes: [CanvasNode] = []
     var canvasManualEdges: [CanvasEdge] = []
     var canvasGenerateNodes: [GenerateNodeDTO] = []
+    /// A newly created prompt whose first link failed. Reuse it on the next
+    /// commit instead of leaving an unlinked asset and creating another.
+    @ObservationIgnored var canvasPendingPromptAssets:
+        [String: CanvasPromptEdit.PendingAsset] = [:]
     var canvasVisibility = CanvasVisibilityState()
     var canvasZoom: CGFloat = 1
     var canvasOffset: CGPoint = .zero
