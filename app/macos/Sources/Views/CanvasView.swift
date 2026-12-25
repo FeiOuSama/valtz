@@ -657,11 +657,20 @@ extension AppModel {
         flags.contains(.shift)
     }
 
-    func moveCanvasNode(_ id: String, to position: CGPoint) {
+    /// Adopt external state once at drag start and return the current
+    /// position to use as the gesture's origin.
+    func beginCanvasNodeDrag(_ id: String) -> CGPoint? {
+        _ = adoptExternalCanvasIfNeeded()
+        return canvasNode(id: id)?.position
+    }
+
+    func moveCanvasNode(_ id: String, to position: CGPoint,
+                        shouldAdoptExternal: Bool = true) {
         // Adopt another writer's saved state before changing any nodes.
         // Doing this only in persistCanvas would discard the local move.
         let previousPosition = canvasNode(id: id)?.position
-        let adoptedExternal = adoptExternalCanvasIfNeeded()
+        let adoptedExternal = shouldAdoptExternal
+            ? adoptExternalCanvasIfNeeded() : false
         guard let i = canvasNodes.firstIndex(where: { $0.id == id }) else {
             return
         }
@@ -1083,7 +1092,8 @@ struct CanvasView: View {
                 Label(String(localized: "Group"), systemImage: "rectangle.3.group")
             }
             .buttonStyle(.bordered)
-            Divider()
+            // Keep the divider from stretching the toolbar vertically.
+            Divider().frame(height: 18)
             Button {
                 showAssetPicker = true
             } label: {
@@ -1129,6 +1139,8 @@ struct CanvasView: View {
             .buttonStyle(.bordered)
         }
         .padding(10)
+        // Do not let the toolbar fill the canvas and center its controls.
+        .fixedSize(horizontal: false, vertical: true)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
@@ -1323,16 +1335,29 @@ private struct CanvasNodeView: View {
             }
         }
         .gesture(
-            DragGesture(minimumDistance: 4)
+            // Keep the gesture in a stable space while the node moves.
+            DragGesture(minimumDistance: 4, coordinateSpace: .named("canvas"))
                 .onChanged { value in
-                    if dragStart == nil { dragStart = node.position }
+                    if dragStart == nil {
+                        dragStart = model.beginCanvasNodeDrag(node.id)
+                    }
                     if let start = dragStart {
-                        model.moveCanvasNode(node.id, to: CGPoint(
-                            x: start.x + value.translation.width / max(0.1, model.canvasZoom),
-                            y: start.y + value.translation.height / max(0.1, model.canvasZoom)))
+                        model.moveCanvasNode(
+                            node.id,
+                            to: CGPoint(
+                                x: start.x + value.translation.width / max(0.1, model.canvasZoom),
+                                y: start.y + value.translation.height / max(0.1, model.canvasZoom)),
+                            shouldAdoptExternal: false)
                     }
                 }
-                .onEnded { _ in
+                .onEnded { value in
+                    if let start = dragStart {
+                        model.moveCanvasNode(
+                            node.id,
+                            to: CGPoint(
+                                x: start.x + value.translation.width / max(0.1, model.canvasZoom),
+                                y: start.y + value.translation.height / max(0.1, model.canvasZoom)))
+                    }
                     dragStart = nil
                     model.persistCanvas()
                 }
