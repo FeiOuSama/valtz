@@ -16,6 +16,13 @@ struct CanvasVisibilityTests {
     }
 
     static func main() {
+        check(CanvasGraph.shouldHandleDelete(keyCode: 51, textEditing: false)
+                && CanvasGraph.shouldHandleDelete(keyCode: 117, textEditing: false)
+                && !CanvasGraph.shouldHandleDelete(keyCode: 51, textEditing: true)
+                && !CanvasGraph.shouldHandleDelete(keyCode: 117, textEditing: true)
+                && !CanvasGraph.shouldHandleDelete(keyCode: 48, textEditing: false),
+              "Delete and Forward Delete remove canvas nodes only outside text editing")
+
         var state = CanvasVisibilityState()
         state.hide("generation-1")
         check(state.isHidden("generation-1"))

@@ -877,6 +877,25 @@ extension AppModel {
         tuningPressWatch = nil
     }
 
+    /// Delete and Forward Delete remove the selected canvas cards. Text
+    /// editing keeps its keys, so deleting a character never removes a card.
+    func canvasDeleteKey(_ e: NSEvent) -> Bool {
+        guard screen == .canvas, let w = e.window,
+              !(w is NSPanel), editorWindow == nil || w === editorWindow else {
+            return false
+        }
+        let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            .subtracting([.numericPad, .function, .capsLock])
+        guard mods.isEmpty else { return false }
+        let fr = w.firstResponder
+        let textEditing = fr is NSText || fr is NSTextField
+        guard CanvasGraph.shouldHandleDelete(keyCode: e.keyCode,
+                                             textEditing: textEditing),
+              !canvasSelected.isEmpty else { return false }
+        deleteCanvasSelection()
+        return true
+    }
+
     /// Watches the focus for the Edit menu: the text being edited -- its
     /// undo, after every event -- and a click away from it, which ends its
     /// editing as in any Mac app (⌘Z is the project's again).
@@ -936,7 +955,8 @@ extension AppModel {
                     // Off the editor -- the Atlas, the Log -- nothing of
                     // the stage's, out of sight, takes a key.
                     if self.screen != .editor {
-                        return self.promptKey(event)
+                        return self.canvasDeleteKey(event)
+                            || self.promptKey(event)
                             || self.atlasKey(event)
                     }
                     return self.deselectKey(event)

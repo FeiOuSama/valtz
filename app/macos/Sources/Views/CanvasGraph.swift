@@ -17,6 +17,13 @@ struct CanvasEdge: Identifiable, Hashable {
 }
 
 enum CanvasGraph {
+    /// Delete and Forward Delete are canvas commands only when no text field
+    /// owns the keyboard. Keeping this decision pure makes the focus rule
+    /// testable without AppKit.
+    static func shouldHandleDelete(keyCode: UInt16, textEditing: Bool) -> Bool {
+        !textEditing && (keyCode == 51 || keyCode == 117)
+    }
+
     /// A prompt owned by a generation is edited inside that generation, not
     /// as an independent canvas card.
     static func isEmbeddedPrompt<N: CanvasGenerateGraphNode>(

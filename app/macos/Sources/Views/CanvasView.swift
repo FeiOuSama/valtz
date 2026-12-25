@@ -708,25 +708,42 @@ extension AppModel {
     }
 
     func removeCanvasNode(_ id: String) {
+        removeCanvasNodes([id])
+    }
+
+    /// Remove the selected cards from the canvas without deleting their
+    /// project data. In particular, a generation is hidden, not permanently
+    /// deleted; the destructive project operation remains behind its alert.
+    func deleteCanvasSelection() {
+        guard !canvasSelected.isEmpty else { return }
+        removeCanvasNodes(canvasSelected)
+    }
+
+    private func removeCanvasNodes(_ ids: Set<String>) {
         // Preserve unrelated external edits before removing a local node.
         _ = adoptExternalCanvasIfNeeded()
-        guard let node = canvasNode(id: id) else { return }
-        if canvasConnecting?.from == id {
-            canvasConnecting = nil
+        let existingIDs = ids.filter { canvasNode(id: $0) != nil }
+        guard !existingIDs.isEmpty else { return }
+        let removesGeneration = existingIDs.contains {
+            canvasNode(id: $0)?.kind == .generation
         }
-        if node.kind == .generation, let gen = node.generateNodeId {
-            canvasVisibility.hide(gen)
-            canvasSelected.remove(id)
-            canvasInspectorOpen = false
-            canvasPendingPromptAssets.removeValue(forKey: gen)
-            persistCanvas()
-            return
+        for id in existingIDs {
+            guard let node = canvasNode(id: id) else { continue }
+            if canvasConnecting?.from == id {
+                canvasConnecting = nil
+            }
+            if node.kind == .generation, let gen = node.generateNodeId {
+                canvasVisibility.hide(gen)
+                canvasPendingPromptAssets.removeValue(forKey: gen)
+                continue
+            }
+            canvasVisibility.removeNode(id)
+            canvasNodes.removeAll { $0.id == id }
+            canvasManualEdges.removeAll { $0.from == id || $0.to == id }
+            canvasDetachedManualEdges.removeAll { $0.from == id || $0.to == id }
         }
-        canvasVisibility.removeNode(id)
-        canvasNodes.removeAll { $0.id == id }
-        canvasManualEdges.removeAll { $0.from == id || $0.to == id }
-        canvasDetachedManualEdges.removeAll { $0.from == id || $0.to == id }
-        canvasSelected.remove(id)
+        canvasSelected.subtract(existingIDs)
+        if removesGeneration { canvasInspectorOpen = false }
         persistCanvas()
     }
 
