@@ -1222,6 +1222,15 @@ extension GenerateNodeDTO: CanvasGenerateGraphNode {
     var outputAsset: String? { started?.asset }
 }
 
+private struct CanvasNodeChoice {
+    let id: String
+    let kind: CanvasNodeKind
+    let target: String?
+    let title: String
+    let symbol: String
+    let tint: Color
+}
+
 // MARK: - Canvas view
 
 struct CanvasView: View {
@@ -1229,6 +1238,8 @@ struct CanvasView: View {
     @State private var panStart: CGPoint?
     @State private var pinch: (zoom: CGFloat, offset: CGPoint, location: CGPoint)?
     @State private var showAssetPicker = false
+    @State private var blankCanvasInteraction = CanvasBlankCanvasInteraction()
+    @FocusState private var nodePickerFocused: Bool
 
     private var visibleNodes: [CanvasNode] {
         model.canvasVisibleNodes
@@ -1240,6 +1251,69 @@ struct CanvasView: View {
                 model.canvasVisibility.isHidden($0)
             } == true
         }
+    }
+
+    private var nodePickerPresentation: Binding<Bool> {
+        Binding(
+            get: { blankCanvasInteraction.nodePickerScreenLocation != nil },
+            set: { presented in
+                if !presented { dismissNodePicker() }
+            })
+    }
+
+    private var nodeChoices: [CanvasNodeChoice] {
+        [
+            CanvasNodeChoice(id: "text", kind: .prompt, target: nil,
+                             title: String(localized: "Text"),
+                             symbol: "text.quote", tint: .blue),
+            CanvasNodeChoice(id: "image", kind: .generation, target: "image",
+                             title: String(localized: "Image"),
+                             symbol: "photo.badge.plus", tint: .purple),
+            CanvasNodeChoice(id: "video", kind: .generation, target: "video",
+                             title: String(localized: "Video"),
+                             symbol: "film", tint: .orange),
+            CanvasNodeChoice(id: "audio", kind: .generation, target: "audio",
+                             title: String(localized: "Audio"),
+                             symbol: "waveform", tint: .green),
+            CanvasNodeChoice(id: "group", kind: .group, target: nil,
+                             title: String(localized: "Group"),
+                             symbol: "rectangle.3.group", tint: .secondary),
+        ]
+    }
+
+    private func nodePickerOverlay(_ viewport: CGSize) -> some View {
+        Group {
+            if let worldLocation = blankCanvasInteraction.nodePickerWorldLocation,
+               let origin = blankCanvasInteraction.nodePickerOrigin(
+                   viewport: viewport, pickerSize: CanvasNodePicker.size) {
+                ZStack(alignment: .topLeading) {
+                    Rectangle()
+                        .fill(Color.clear)
+                        .contentShape(Rectangle())
+                        .frame(width: viewport.width, height: viewport.height)
+                        .onTapGesture {
+                            dismissNodePicker()
+                        }
+                    CanvasNodePicker(
+                        model: model, choices: nodeChoices, location: worldLocation,
+                        isPresented: nodePickerPresentation)
+                        .offset(x: origin.x, y: origin.y)
+                }
+                .frame(width: viewport.width, height: viewport.height)
+                .focusable()
+                .focused($nodePickerFocused)
+                .focusEffectDisabled()
+                .onKeyPress(.escape) {
+                    dismissNodePicker()
+                    return .handled
+                }
+            }
+        }
+    }
+
+    private func dismissNodePicker() {
+        blankCanvasInteraction.dismissNodePicker()
+        nodePickerFocused = false
     }
 
     var body: some View {
@@ -1259,6 +1333,9 @@ struct CanvasView: View {
                     }
                     if let draft = model.canvasConnecting {
                         connectingLine(from: draft)
+                    }
+                    if blankCanvasInteraction.nodePickerScreenLocation != nil {
+                        nodePickerOverlay(proxy.size)
                     }
                 }
                 .coordinateSpace(.named("canvas"))
@@ -1288,7 +1365,7 @@ struct CanvasView: View {
                         VStack(alignment: .leading, spacing: 4) {
                             Text(String(localized: "Empty canvas"))
                                 .font(.headline)
-                            Text(String(localized: "Double-click to create a prompt, or use the toolbar above."))
+                            Text(String(localized: "Double-click to choose a node, or use the toolbar above."))
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
@@ -1325,39 +1402,15 @@ struct CanvasView: View {
             Text(String(localized: "Create"))
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            Button {
-                model.addCanvasNode(kind: .prompt, at: centerWorld())
-            } label: {
-                Label(String(localized: "Text"), systemImage: "text.quote")
+            ForEach(nodeChoices, id: \.id) { choice in
+                Button {
+                    model.addCanvasNode(kind: choice.kind, target: choice.target,
+                                        at: centerWorld())
+                } label: {
+                    Label(choice.title, systemImage: choice.symbol)
+                }
+                .buttonStyle(.bordered)
             }
-            .buttonStyle(.bordered)
-            Button {
-                model.addCanvasNode(kind: .generation, target: "image",
-                                    at: centerWorld())
-            } label: {
-                Label(String(localized: "Image"), systemImage: "photo.badge.plus")
-            }
-            .buttonStyle(.bordered)
-            Button {
-                model.addCanvasNode(kind: .generation, target: "video",
-                                    at: centerWorld())
-            } label: {
-                Label(String(localized: "Video"), systemImage: "film")
-            }
-            .buttonStyle(.bordered)
-            Button {
-                model.addCanvasNode(kind: .generation, target: "audio",
-                                    at: centerWorld())
-            } label: {
-                Label(String(localized: "Audio"), systemImage: "waveform")
-            }
-            .buttonStyle(.bordered)
-            Button {
-                model.addCanvasNode(kind: .group, at: centerWorld())
-            } label: {
-                Label(String(localized: "Group"), systemImage: "rectangle.3.group")
-            }
-            .buttonStyle(.bordered)
             // Keep the divider from stretching the toolbar vertically.
             Divider().frame(height: 18)
             Button {
@@ -1451,8 +1504,10 @@ struct CanvasView: View {
                     }
             )
             .onTapGesture(count: 2) { location in
-                model.addCanvasNode(kind: .prompt,
-                                    at: model.canvasWorldPoint(forScreen: location))
+                blankCanvasInteraction.doubleClick(
+                    screenLocation: location,
+                    worldLocation: model.canvasWorldPoint(forScreen: location))
+                nodePickerFocused = true
             }
             .overlay {
                 Canvas { context, _ in
@@ -2272,6 +2327,81 @@ private struct CanvasGenerationInspector: View {
         } else if let seed = Int64(seedText) {
             model.setCanvasGeneration(gen.id, ["seed": seed])
         }
+    }
+}
+
+private struct CanvasNodePicker: View {
+    static let size = CGSize(width: 244, height: 244)
+
+    @Bindable var model: AppModel
+    let choices: [CanvasNodeChoice]
+    let location: CGPoint
+    @Binding var isPresented: Bool
+    @State private var hoveredChoiceID: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text(String(localized: "Create"))
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 12)
+                .padding(.top, 10)
+                .padding(.bottom, 6)
+            Divider()
+                .padding(.horizontal, 8)
+            ForEach(Array(choices.enumerated()), id: \.element.id) {
+                index, choice in
+                Button {
+                    let added = model.addCanvasNode(
+                        kind: choice.kind, target: choice.target, at: location)
+                    if added != nil { isPresented = false }
+                } label: {
+                    HStack(spacing: 10) {
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(choice.tint.opacity(0.15))
+                            .overlay {
+                                Image(systemName: choice.symbol)
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .foregroundStyle(choice.tint)
+                            }
+                            .frame(width: 28, height: 28)
+                        Text(choice.title)
+                            .font(.body)
+                        Spacer()
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.tertiary)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 40)
+                    .contentShape(Rectangle())
+                    .background(
+                        hoveredChoiceID == choice.id
+                            ? Color.secondary.opacity(0.12) : Color.clear)
+                }
+                .buttonStyle(.plain)
+                .onHover { hovering in
+                    hoveredChoiceID = hovering ? choice.id : nil
+                }
+                if index < choices.count - 1 {
+                    Divider()
+                        .padding(.leading, 50)
+                        .padding(.trailing, 12)
+                }
+            }
+        }
+        .padding(.bottom, 8)
+        .frame(width: Self.size.width, height: Self.size.height)
+        .background(
+            .regularMaterial,
+            in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.black.opacity(0.08))
+        }
+        .shadow(color: .black.opacity(0.18), radius: 16, y: 6)
     }
 }
 

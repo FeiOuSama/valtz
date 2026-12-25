@@ -13197,6 +13197,16 @@
         }
       }
     },
+    "Double-click to choose a node, or use the toolbar above." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "双击以选择要添加的节点，或使用上方工具栏。"
+          }
+        }
+      }
+    },
     "Double-click to reset" : {
       "localizations" : {
         "zh-Hans" : {

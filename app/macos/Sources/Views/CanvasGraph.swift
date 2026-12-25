@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// The generation fields needed to derive canvas connections. Keeping this
@@ -14,6 +15,32 @@ struct CanvasEdge: Identifiable, Hashable {
     let from: String
     let to: String
     let role: String
+}
+
+/// Transient state for a double-click on empty canvas. The screen location
+/// anchors the picker; the world location is used when a node is chosen.
+struct CanvasBlankCanvasInteraction: Equatable {
+    private(set) var nodePickerScreenLocation: CGPoint?
+    private(set) var nodePickerWorldLocation: CGPoint?
+
+    mutating func doubleClick(screenLocation: CGPoint, worldLocation: CGPoint) {
+        nodePickerScreenLocation = screenLocation
+        nodePickerWorldLocation = worldLocation
+    }
+
+    func nodePickerOrigin(viewport: CGSize, pickerSize: CGSize) -> CGPoint? {
+        guard let screenLocation = nodePickerScreenLocation else { return nil }
+        let maxX = max(0, viewport.width - pickerSize.width)
+        let maxY = max(0, viewport.height - pickerSize.height)
+        return CGPoint(
+            x: min(max(0, screenLocation.x), maxX),
+            y: min(max(0, screenLocation.y), maxY))
+    }
+
+    mutating func dismissNodePicker() {
+        nodePickerScreenLocation = nil
+        nodePickerWorldLocation = nil
+    }
 }
 
 enum CanvasGraph {

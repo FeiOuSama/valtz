@@ -16,6 +16,24 @@ struct CanvasVisibilityTests {
     }
 
     static func main() {
+        var blankCanvas = CanvasBlankCanvasInteraction()
+        let screenLocation = CGPoint(x: 120, y: 240)
+        let worldLocation = CGPoint(x: 60, y: 120)
+        blankCanvas.doubleClick(
+            screenLocation: screenLocation, worldLocation: worldLocation)
+        let pickerOpenedAtLocations =
+            blankCanvas.nodePickerScreenLocation == screenLocation
+            && blankCanvas.nodePickerWorldLocation == worldLocation
+        let pickerOrigin = blankCanvas.nodePickerOrigin(
+            viewport: CGSize(width: 1200, height: 800),
+            pickerSize: CGSize(width: 220, height: 180))
+        let pickerAtClick = pickerOrigin == screenLocation
+        blankCanvas.dismissNodePicker()
+        check(pickerOpenedAtLocations && pickerAtClick
+                && blankCanvas.nodePickerScreenLocation == nil
+                && blankCanvas.nodePickerWorldLocation == nil,
+              "Double-clicking blank canvas must open the node picker at that location")
+
         check(CanvasGraph.shouldHandleDelete(keyCode: 51, textEditing: false)
                 && CanvasGraph.shouldHandleDelete(keyCode: 117, textEditing: false)
                 && !CanvasGraph.shouldHandleDelete(keyCode: 51, textEditing: true)
