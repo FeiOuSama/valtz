@@ -877,6 +877,18 @@ extension AppModel {
         tuningPressWatch = nil
     }
 
+    /// Escape on the canvas clears the selection, folding the selected
+    /// generation node's prompt panel away.
+    func canvasEscapeKey(_ e: NSEvent) -> Bool {
+        guard screen == .canvas, e.keyCode == 53, !canvasSelected.isEmpty,
+              let w = e.window, !(w is NSPanel),
+              editorWindow == nil || w === editorWindow else { return false }
+        let fr = w.firstResponder
+        guard !(fr is NSText || fr is NSTextField) else { return false }
+        canvasSelected = []
+        return true
+    }
+
     /// Delete and Forward Delete remove the selected canvas cards. Text
     /// editing keeps its keys, so deleting a character never removes a card.
     func canvasDeleteKey(_ e: NSEvent) -> Bool {
@@ -955,7 +967,8 @@ extension AppModel {
                     // Off the editor -- the Atlas, the Log -- nothing of
                     // the stage's, out of sight, takes a key.
                     if self.screen != .editor {
-                        return self.canvasDeleteKey(event)
+                        return self.canvasEscapeKey(event)
+                            || self.canvasDeleteKey(event)
                             || self.promptKey(event)
                             || self.atlasKey(event)
                     }

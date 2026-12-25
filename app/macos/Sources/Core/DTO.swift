@@ -856,6 +856,13 @@ struct GenerateNodeDTO: Decodable, Sendable, Hashable {
         var baseAsset: String?
         var noBase: Bool?
         var mode: String?
+        /// The expanded node's function: "text" | "multi" | "inpaint" |
+        /// "outpaint" (image nodes).
+        var function: String?
+        /// Transparent background asked (image nodes).
+        var transparent: Bool?
+        /// How many pictures one run makes (image nodes), 1-9.
+        var batch: Int?
         var keyframes: String?
         var continueFrom: String?
         var continueLatents: Bool?

@@ -306,6 +306,8 @@ Controller::generate_node_op(ProjectId pid, const Json& req)
       r.height = height;
       r.steps = steps;
       r.mode = jget<std::string>(x, "mode", "auto");
+      r.transparent = jget(x, "transparent", false);
+      r.batch = std::clamp(jget<std::int32_t>(x, "batch", 1), 1, 9);
       r.negative = jget<std::string>(x, "negative", "");
       // The picture edited: the one named, else the row's first; none
       // where it composed from its references alone.
@@ -705,7 +707,8 @@ Controller::generate_node_op(ProjectId pid, const Json& req)
           static const std::set<std::string> asked = {
               "keep_latents",     "regenerate",       "continue_from",
               "continue_latents", "continue_through", "clean_guide",
-              "tail_seconds",     "keyframes"};
+              "tail_seconds",     "keyframes",        "mode",
+              "transparent",      "batch",            "function"};
           if (!v.is_object()) {
             return make_error(Code::InvalidArgument,
                               "a node's extra is an object");

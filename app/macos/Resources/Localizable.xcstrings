@@ -56417,6 +56417,236 @@
           }
         }
       }
+    },
+    "Text to Image" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "文生图"
+          }
+        }
+      }
+    },
+    "Multi-image Edit" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "多图编辑"
+          }
+        }
+      }
+    },
+    "Inpaint" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "局部重绘"
+          }
+        }
+      }
+    },
+    "Outpaint" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "扩图"
+          }
+        }
+      }
+    },
+    "Function" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "功能"
+          }
+        }
+      }
+    },
+    "Canvas Ratio" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "画布比例"
+          }
+        }
+      }
+    },
+    "Follow First Image" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "跟随首图"
+          }
+        }
+      }
+    },
+    "Reference Resolution" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "参考分辨率"
+          }
+        }
+      }
+    },
+    "Original" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "原始"
+          }
+        }
+      }
+    },
+    "Image Settings" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "图像设置"
+          }
+        }
+      }
+    },
+    "Transparent Background" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "透明背景"
+          }
+        }
+      }
+    },
+    "Generate Count" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "生成张数"
+          }
+        }
+      }
+    },
+    "Reference Content" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "参考内容"
+          }
+        }
+      }
+    },
+    "Describe the picture to generate…" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "描述要生成的图片内容"
+          }
+        }
+      }
+    },
+    "Custom Size" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "自定义尺寸"
+          }
+        }
+      }
+    },
+    "Empty image node" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "空图片节点"
+          }
+        }
+      }
+    },
+    "Empty node" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "空节点"
+          }
+        }
+      }
+    },
+    "Empty video node" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "空视频节点"
+          }
+        }
+      }
+    },
+    "Empty audio node" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "空音频节点"
+          }
+        }
+      }
+    },
+    "Enhance Prompt" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "优化提示词"
+          }
+        }
+      }
+    },
+    "Expand settings" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "展开设置"
+          }
+        }
+      }
+    },
+    "Collapse settings" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "收起设置"
+          }
+        }
+      }
+    },
+    "Drag from a node output to this node." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "从节点的输出拖到此节点。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

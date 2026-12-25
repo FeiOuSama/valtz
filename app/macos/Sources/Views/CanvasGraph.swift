@@ -51,6 +51,63 @@ enum CanvasGraph {
         !textEditing && (keyCode == 51 || keyCode == 117)
     }
 
+    /// The aspect-ratio presets offered on an expanded generation node.
+/// A manual ratio keeps the reference-resolution tier's longest side
+/// and aligns the other side to the model's 16-pixel grid.
+enum CanvasNodeAspect {
+        static let ratios: [(label: String, width: Int, height: Int)] = [
+            ("1:1", 1, 1), ("4:3", 4, 3), ("3:4", 3, 4),
+            ("16:9", 16, 9), ("9:16", 9, 16),
+            ("3:2", 3, 2), ("2:3", 2, 3),
+        ]
+
+        static func dimensions(ratio: (Int, Int), longestSide: Int)
+            -> (width: Int, height: Int) {
+            func aligned(_ value: Double) -> Int {
+                max(16, Int((value / 16).rounded()) * 16)
+            }
+            if ratio.0 >= ratio.1 {
+                return (width: longestSide,
+                        height: aligned(Double(longestSide) * Double(ratio.1)
+                                            / Double(ratio.0)))
+            }
+            return (width: aligned(Double(longestSide) * Double(ratio.0)
+                                        / Double(ratio.1)),
+                    height: longestSide)
+        }
+
+        /// The known ratio behind stored dimensions, or nil for a custom
+        /// size (including 0x0: follow the first reference).
+        static func ratio(forWidth width: Int, height: Int) -> (Int, Int)? {
+            guard width > 0, height > 0 else { return nil }
+            for entry in ratios {
+                let expected = Double(entry.width) / Double(entry.height)
+                let actual = Double(width) / Double(height)
+                if abs(expected - actual) / expected < 0.01 {
+                    return (entry.width, entry.height)
+                }
+            }
+            return nil
+        }
+
+        /// Longest side for a reference-resolution tier; nil follows the
+        /// first reference at its own size.
+        static func longestSide(forTier tier: String) -> Int? {
+            switch tier {
+            case "1k": return 1024
+            case "1.5k": return 1536
+            case "2k": return 2048
+            default: return nil
+            }
+        }
+
+        static func tier(forLongestSide longestSide: Int) -> String {
+            if longestSide >= 1792 { return "2k" }
+            if longestSide >= 1280 { return "1.5k" }
+            return "1k"
+        }
+    }
+
     /// A prompt owned by a generation is edited inside that generation, not
     /// as an independent canvas card.
     static func isEmbeddedPrompt<N: CanvasGenerateGraphNode>(

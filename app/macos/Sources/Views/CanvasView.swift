@@ -401,8 +401,11 @@ extension AppModel {
     }
 
     func canvasDisplaySize(for node: CanvasNode) -> CGSize {
-        if node.kind == .generation, canvasInspectorNodeID == node.id {
-            return CGSize(width: 340, height: 560)
+        // A generation node is always just its picture: the result, or a
+        // default poster when nothing has been made yet. Selecting it
+        // floats the prompt panel below it (see CanvasView).
+        if node.kind == .generation {
+            return CGSize(width: 280, height: 200)
         }
         return node.size
     }
@@ -454,16 +457,6 @@ extension AppModel {
                         near: preferred, size: CGSize(width: 240, height: 150))
                     canvasNodes.append(.asset(ref, at: spot))
                 }
-            }
-            if let made = gen.started?.asset,
-               canvasNode(id: "asset:\(made)") == nil,
-               !canvasVisibility.isNodeRemoved("asset:\(made)"),
-               let genNode = canvasNode(id: "gen:\(gen.id)") {
-                let preferred = CGPoint(x: genNode.position.x + 360,
-                                        y: genNode.position.y)
-                let spot = canvasFreeSpot(
-                    near: preferred, size: CGSize(width: 240, height: 150))
-                canvasNodes.append(.asset(made, at: spot))
             }
         }
         let live = Set(canvasGenerateNodes.map(\.id))
@@ -1139,6 +1132,40 @@ extension AppModel {
         reloadCanvasGenerateNodes()
     }
 
+    /// Rewrite a canvas node's committed prompt with the assistant, as the
+    /// editor's Enhance does. The result lands on the node when the job
+    /// answers (assist.enhanced).
+    func enhanceCanvasGenerationPrompt(_ nodeId: String) {
+        guard let core, let projectId,
+              let gen = canvasGenerateNode(nodeId),
+              let promptID = gen.prompt,
+              let text = asset(id: promptID)?.text, !text.isEmpty else {
+            return
+        }
+        let r = core.enhancePrompt([
+            "target": gen.target,
+            "model": gen.model,
+            "mode": gen.extra?.mode
+                ?? (gen.refs.isEmpty ? "generate" : "edit"),
+            "prompt": text,
+            "row": gen.refs,
+            "project": projectId,
+        ])
+        guard r.ok, let job = r.job else {
+            flash(r.message, level: .error)
+            return
+        }
+        canvasEnhanceJobs[job] = nodeId
+    }
+
+    func applyCanvasEnhancedPrompt(_ nodeId: String, text: String) {
+        guard let gen = canvasGenerateNode(nodeId),
+              let promptID = gen.prompt,
+              let current = asset(id: promptID)?.text else { return }
+        _ = setCanvasGenerationPrompt(
+            nodeId, text, expectedPromptID: promptID, expectedText: current)
+    }
+
     func duplicateCanvasGeneration(_ nodeId: String) {
         // Use the current source position when another writer moved it.
         _ = adoptExternalCanvasIfNeeded()
@@ -1316,6 +1343,53 @@ struct CanvasView: View {
         nodePickerFocused = false
     }
 
+    /// The single generation node whose prompt panel floats below it.
+    private var selectedGenerationNode: (node: CanvasNode,
+                                         gen: GenerateNodeDTO)? {
+        guard model.canvasSelected.count == 1,
+              let id = model.canvasSelected.first,
+              let node = model.canvasNode(id: id),
+              node.kind == .generation,
+              let genId = node.generateNodeId,
+              let gen = model.canvasGenerateNode(genId) else { return nil }
+        return (node, gen)
+    }
+
+    /// The prompt panel that floats below a selected generation node:
+    /// reference content, prompt input and the bottom bar -- the node
+    /// itself stays a picture card. Placed in screen space under the
+    /// node, flipped above it when there is no room below.
+    private func generationPanelOverlay(_ viewport: CGSize,
+                                        node: CanvasNode,
+                                        gen: GenerateNodeDTO) -> some View {
+        let panelSize = CGSize(width: 340, height: 420)
+        let origin = model.canvasScreenPoint(forWorld: node.position)
+        let nodeScreenSize = CGSize(
+            width: model.canvasDisplaySize(for: node).width * model.canvasZoom,
+            height: model.canvasDisplaySize(for: node).height * model.canvasZoom)
+        var x = origin.x + nodeScreenSize.width / 2 - panelSize.width / 2
+        var y = origin.y + nodeScreenSize.height + 12
+        if y + panelSize.height > viewport.height {
+            y = max(8, origin.y - panelSize.height - 12)
+        }
+        x = min(max(8, x), max(8, viewport.width - panelSize.width - 8))
+        return ZStack {
+            CanvasGenerationInspector(model: model, gen: gen)
+                .frame(width: panelSize.width, height: panelSize.height)
+                .background(
+                    Color(nsColor: .windowBackgroundColor),
+                    in: RoundedRectangle(cornerRadius: 14,
+                                         style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Color.secondary.opacity(0.25))
+                }
+                .shadow(color: .black.opacity(0.18), radius: 16, y: 6)
+        }
+        .frame(width: viewport.width, height: viewport.height)
+        .position(x: x + panelSize.width / 2, y: y + panelSize.height / 2)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             toolbar
@@ -1336,6 +1410,10 @@ struct CanvasView: View {
                     }
                     if blankCanvasInteraction.nodePickerScreenLocation != nil {
                         nodePickerOverlay(proxy.size)
+                    }
+                    if let selected = selectedGenerationNode {
+                        generationPanelOverlay(proxy.size, node: selected.node,
+                                               gen: selected.gen)
                     }
                 }
                 .coordinateSpace(.named("canvas"))
@@ -1868,76 +1946,52 @@ private struct CanvasGenerationNode: View {
     let node: CanvasNode
     let gen: GenerateNodeDTO
 
-    private var status: String { model.canvasGenerationStatus(gen) }
-    private var expanded: Bool {
-        model.canvasInspectorNodeID == node.id
-    }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Image(systemName: AppModel.atlasTargetSymbol(gen.target))
-                Text(AppModel.atlasTargetTitle(gen.target))
-                    .font(.headline)
-                Spacer()
-                Text(status)
-                    .font(.caption)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Capsule().fill(Color.secondary.opacity(0.15)))
-                Button {
-                    model.toggleCanvasInspector(for: node.id)
-                } label: {
-                    Image(systemName: expanded ? "chevron.up" : "slider.horizontal.3")
-                }
-                .buttonStyle(.plain)
-                .help(expanded ? String(localized: "Collapse settings")
-                               : String(localized: "Expand settings"))
-            }
-            if expanded {
-                CanvasGenerationInspector(model: model, gen: gen)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        ZStack {
+            if let made = gen.started?.asset,
+               let asset = model.asset(id: made) {
+                CanvasPreviewThumb(model: model, assetId: made)
             } else {
-                Text(gen.model.isEmpty ? String(localized: "Auto")
-                                      : model.modelName(gen.model))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                if let prompt = gen.prompt, let asset = model.asset(id: prompt) {
-                    Text(asset.text ?? asset.name)
-                        .font(.caption)
-                        .lineLimit(3)
-                } else {
-                    Text(String(localized: "No prompt connected"))
-                        .font(.caption)
-                        .foregroundStyle(.orange)
-                }
-                Text(String(localized: "References: \(gen.refs.count)"))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Spacer()
+                defaultPoster
+            }
+            VStack {
                 HStack {
-                    if gen.started == nil {
-                        Button(String(localized: "Run")) {
-                            model.startCanvasGeneration(gen.id)
-                        }
-                    } else {
-                        Button(String(localized: "Duplicate")) {
-                            model.duplicateCanvasGeneration(gen.id)
-                        }
-                        if let made = gen.started?.asset,
-                           let asset = model.asset(id: made) {
-                            Text(asset.name)
-                                .font(.caption)
-                                .lineLimit(1)
-                        }
-                    }
                     Spacer()
                     Button("×") { model.removeCanvasNode(node.id) }
                         .buttonStyle(.plain)
+                        .padding(6)
                 }
+                Spacer()
             }
         }
-        .padding(10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+    }
+
+    /// The default poster filling an unmade generation node: a soft
+    /// gradient with the target's glyph, so the card reads as a picture
+    /// waiting to be made.
+    private var defaultPoster: some View {
+        ZStack {
+            LinearGradient(
+                colors: [Color.indigo.opacity(0.55),
+                         Color.teal.opacity(0.45),
+                         Color.purple.opacity(0.35)],
+                startPoint: .topLeading, endPoint: .bottomTrailing)
+            VStack(spacing: 8) {
+                Image(systemName: AppModel.atlasTargetSymbol(gen.target))
+                    .font(.system(size: 36, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.9))
+                Text(gen.target == "image"
+                    ? String(localized: "Empty image node")
+                    : gen.target == "video"
+                        ? String(localized: "Empty video node")
+                        : String(localized: "Empty audio node"))
+                    .font(.caption)
+                    .foregroundStyle(.white.opacity(0.85))
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -1983,6 +2037,141 @@ private struct CanvasGenerationInspector: View {
     @State private var keyframes = ""
     @State private var promptEditor = CanvasPromptEditorState()
     @FocusState private var promptFocused: Bool
+    @State private var selectedFunction = "text"
+    /// "follow", a CanvasGraph.CanvasNodeAspect ratio label, or nil (custom).
+    @State private var selectedRatioLabel: String? = "follow"
+    /// "1k", "1.5k", "2k", or "original" (follow the first reference).
+    @State private var selectedTier = "original"
+    @State private var transparentOn = false
+    @State private var batchCount = 1
+    @State private var countText = ""
+    @State private var showRefPicker = false
+    @State private var showSettings = false
+
+    private var isImage: Bool { gen.target == "image" }
+    private var isVideo: Bool { gen.target == "video" }
+    private var modelDisplayName: String {
+        gen.model.isEmpty ? String(localized: "Auto")
+                          : model.modelName(gen.model)
+    }
+
+    private var functionOptions: [(id: String, title: String)] {
+        [("text", String(localized: "Text to Image")),
+         ("multi", String(localized: "Multi-image Edit")),
+         ("inpaint", String(localized: "Inpaint")),
+         ("outpaint", String(localized: "Outpaint"))]
+    }
+
+    private func setExtra(_ values: [String: Any]) {
+        model.setCanvasGeneration(gen.id, ["extra": values])
+    }
+
+    private func selectFunction(_ id: String) {
+        selectedFunction = id
+        setExtra(["function": id,
+                  "mode": id == "text" ? "generate" : "edit"])
+    }
+
+    private func selectRatio(_ label: String) {
+        selectedRatioLabel = label
+        if label == "follow" {
+            model.setCanvasGeneration(gen.id, ["width": 0, "height": 0])
+            return
+        }
+        guard let entry = CanvasGraph.CanvasNodeAspect.ratios.first(
+            where: { $0.label == label }) else { return }
+        var tier = selectedTier
+        if tier == "original" {
+            tier = "1k"
+            selectedTier = tier
+        }
+        guard let longestSide = CanvasGraph.CanvasNodeAspect
+            .longestSide(forTier: tier) else { return }
+        let dims = CanvasGraph.CanvasNodeAspect.dimensions(
+            ratio: (entry.width, entry.height), longestSide: longestSide)
+        model.setCanvasGeneration(gen.id,
+                                  ["width": dims.width, "height": dims.height])
+    }
+
+    private func selectTier(_ tier: String) {
+        selectedTier = tier
+        if tier == "original" {
+            selectedRatioLabel = "follow"
+            model.setCanvasGeneration(gen.id, ["width": 0, "height": 0])
+            return
+        }
+        guard let label = selectedRatioLabel, label != "follow",
+              let entry = CanvasGraph.CanvasNodeAspect.ratios.first(
+                  where: { $0.label == label }),
+              let longestSide = CanvasGraph.CanvasNodeAspect
+                  .longestSide(forTier: tier) else { return }
+        let dims = CanvasGraph.CanvasNodeAspect.dimensions(
+            ratio: (entry.width, entry.height), longestSide: longestSide)
+        model.setCanvasGeneration(gen.id,
+                                  ["width": dims.width, "height": dims.height])
+    }
+
+    private func setBatch(_ count: Int) {
+        let clamped = min(9, max(1, count))
+        batchCount = clamped
+        countText = String(clamped)
+        setExtra(["batch": clamped])
+    }
+
+    private func commitCountText() {
+        if let count = Int(countText) { setBatch(count) }
+        else { countText = String(batchCount) }
+    }
+
+    private func syncAspectAndExtras(from oldGen: GenerateNodeDTO,
+                                     to newGen: GenerateNodeDTO) {
+        if oldGen.extra?.function != newGen.extra?.function
+            || oldGen.refs != newGen.refs {
+            selectedFunction = newGen.extra?.function
+                ?? (newGen.refs.isEmpty ? "text" : "multi")
+        }
+        if oldGen.extra?.transparent != newGen.extra?.transparent {
+            transparentOn = newGen.extra?.transparent == true
+        }
+        if oldGen.extra?.batch != newGen.extra?.batch {
+            batchCount = newGen.extra?.batch ?? 1
+            countText = String(batchCount)
+        }
+        if oldGen.width != newGen.width || oldGen.height != newGen.height {
+            if newGen.width <= 0 || newGen.height <= 0 {
+                selectedRatioLabel = "follow"
+                selectedTier = "original"
+            } else if let ratio = CanvasGraph.CanvasNodeAspect.ratio(
+                forWidth: newGen.width, height: newGen.height),
+                let entry = CanvasGraph.CanvasNodeAspect.ratios.first(
+                    where: { $0.width == ratio.0 && $0.height == ratio.1 }) {
+                selectedRatioLabel = entry.label
+                selectedTier = CanvasGraph.CanvasNodeAspect.tier(
+                    forLongestSide: max(newGen.width, newGen.height))
+            } else {
+                selectedRatioLabel = nil
+                selectedTier = CanvasGraph.CanvasNodeAspect.tier(
+                    forLongestSide: max(newGen.width, newGen.height))
+            }
+        }
+    }
+
+    private func settingChip(title: String, selected: Bool,
+                             action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.callout)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(selected
+                    ? Color.accentColor.opacity(0.18)
+                    : Color.secondary.opacity(0.08)))
+                .overlay(Capsule().strokeBorder(selected
+                    ? Color.accentColor : Color.secondary.opacity(0.3)))
+        }
+        .buttonStyle(.plain)
+        .disabled(frozen)
+    }
 
     private var frozen: Bool { currentGeneration.started != nil }
 
@@ -2082,26 +2271,26 @@ private struct CanvasGenerationInspector: View {
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                Text(String(localized: "Generation settings"))
-                    .font(.subheadline.weight(.semibold))
-                Text(String(localized: "Prompt"))
-                    .font(.headline)
-                ZStack(alignment: .topLeading) {
-                    if promptDraft.isEmpty {
-                        Text(String(localized: "Type a prompt…"))
-                            .font(.caption)
-                            .foregroundStyle(.tertiary)
-                            .padding(4)
-                            .allowsHitTesting(false)
-                    }
-                    TextEditor(text: promptBinding)
-                        .font(.caption)
-                        .frame(minHeight: 72, maxHeight: 144)
-                        .scrollContentBackground(.hidden)
-                        .focused($promptFocused)
-                    if let conflict = promptEditor.conflict {
+        VStack(spacing: 10) {
+            settingsDisclosure
+            referencesSection
+            ZStack(alignment: .topLeading) {
+                if promptDraft.isEmpty {
+                    Text(isImage
+                        ? String(localized: "Describe the picture to generate…")
+                        : String(localized: "Type a prompt…"))
+                        .font(.body)
+                        .foregroundStyle(.tertiary)
+                        .padding(8)
+                        .allowsHitTesting(false)
+                }
+                TextEditor(text: promptBinding)
+                    .font(.body)
+                    .frame(minHeight: 80, maxHeight: 140)
+                    .scrollContentBackground(.hidden)
+                    .focused($promptFocused)
+                if let conflict = promptEditor.conflict {
+                    VStack(alignment: .leading, spacing: 4) {
                         if conflict.pending != nil {
                             Button(String(localized: "Use Pending Asset")) {
                                 switch model.resolveCanvasPendingPrompt(gen.id) {
@@ -2127,138 +2316,368 @@ private struct CanvasGenerationInspector: View {
                             .disabled(promptEditor.externalResolution() == nil)
                         }
                     }
-                }
-                .disabled(frozen)
-                Picker(String(localized: "Model"), selection: $localModel) {
-                    Text(String(localized: "Auto")).tag("")
-                    ForEach(modelOptions) { m in
-                        Text(m.name).tag(m.id)
-                    }
-                }
-                .onChange(of: localModel) { _, newValue in
-                    guard let current = model.canvasGenerateNode(gen.id),
-                          newValue != current.model else { return }
-                    model.setCanvasGeneration(gen.id, ["model": newValue])
-                }
-                .disabled(frozen)
-
-                if gen.target != "audio" {
-                    HStack {
-                        TextField(String(localized: "Width"),
-                                  text: $widthText,
-                                  onCommit: commitDimensions)
-                            .textFieldStyle(.roundedBorder)
-                            .disabled(frozen)
-                        TextField(String(localized: "Height"),
-                                  text: $heightText,
-                                  onCommit: commitDimensions)
-                            .textFieldStyle(.roundedBorder)
-                            .disabled(frozen)
-                    }
-                }
-                if gen.target == "video" {
-                    TextField(String(localized: "Seconds"),
-                              text: $secondsText,
-                              onCommit: commitSeconds)
-                        .textFieldStyle(.roundedBorder)
-                        .disabled(frozen)
-                    Picker(String(localized: "Keyframe"), selection: $keyframes) {
-                        Text(String(localized: "First")).tag("")
-                        Text(String(localized: "Last only")).tag("last")
-                    }
-                    .onChange(of: keyframes) { _, newValue in
-                        guard let current = model.canvasGenerateNode(gen.id),
-                              newValue != (current.extra?.keyframes ?? "") else {
-                            return
-                        }
-                        model.setCanvasGeneration(
-                            gen.id, ["extra": ["keyframes": newValue]])
-                    }
-                    .disabled(frozen)
-                }
-                Picker(String(localized: "Preference"), selection: $preference) {
-                    Text(String(localized: "Speed")).tag("speed")
-                    Text(String(localized: "Balanced")).tag("balanced")
-                    Text(String(localized: "Quality")).tag("quality")
-                }
-                .pickerStyle(.segmented)
-                .onChange(of: preference) { _, newValue in
-                    guard let current = model.canvasGenerateNode(gen.id),
-                          newValue != current.preference else { return }
-                    model.setCanvasGeneration(
-                        gen.id, ["preference": newValue])
-                }
-                .disabled(frozen)
-
-                TextField(String(localized: "Seed"), text: $seedText,
-                          onCommit: commitSeed)
-                    .textFieldStyle(.roundedBorder)
-                    .disabled(frozen)
-
-                Divider()
-                Text(String(localized: "References"))
-                    .font(.headline)
-                if gen.refs.isEmpty {
-                    Text(String(localized: "Drag from a node output to this node."))
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(Array(gen.refs.enumerated()), id: \.element) {
-                        index, assetId in
-                        HStack {
-                            Text(model.canvasRole(assetId: assetId, in: gen)
-                                 ?? "reference")
-                                .font(.caption)
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(Capsule().fill(Color.secondary.opacity(0.15)))
-                            Text(model.asset(id: assetId)?.name ?? assetId)
-                                .lineLimit(1)
-                            Spacer()
-                            Button("↑") {
-                                guard index > 0 else { return }
-                                var refs = gen.refs
-                                refs.swapAt(index, index - 1)
-                                model.reorderCanvasRefs(gen.id, refs)
-                            }
-                            .disabled(frozen || index == 0)
-                            Button("↓") {
-                                guard index + 1 < gen.refs.count else { return }
-                                var refs = gen.refs
-                                refs.swapAt(index, index + 1)
-                                model.reorderCanvasRefs(gen.id, refs)
-                            }
-                            .disabled(frozen || index + 1 >= gen.refs.count)
-                            Button("×") {
-                                model.disconnectCanvas(from: "asset:\(assetId)",
-                                                       to: "gen:\(gen.id)")
-                            }
-                            .disabled(frozen)
-                        }
-                    }
-                }
-                Spacer()
-                if gen.started == nil {
-                    Button(String(localized: "Run")) {
-                        guard commitPromptDraft() else { return }
-                        model.startCanvasGeneration(gen.id)
-                    }
-                    .buttonStyle(.borderedProminent)
-                } else {
-                    Button(String(localized: "Duplicate")) {
-                        model.duplicateCanvasGeneration(gen.id)
-                    }
+                    .padding(8)
                 }
             }
-            .padding(12)
+            .disabled(frozen)
+            .background(
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color.secondary.opacity(0.06)))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(Color.secondary.opacity(0.25))
+            }
+            Spacer()
+            bottomBar
+        }
+        .padding(10)
+        .sheet(isPresented: $showRefPicker) {
+            CanvasRefPicker(model: model, generationID: gen.id,
+                            isPresented: $showRefPicker)
         }
         .task(id: gen.id) { loadFields(gen) }
         .onChange(of: gen) { oldGen, newGen in
             syncFields(from: oldGen, to: newGen)
+            syncAspectAndExtras(from: oldGen, to: newGen)
             syncPromptFromModel()
         }
         .onChange(of: model.assets) { _, _ in syncPromptFromModel() }
         .onChange(of: promptFocused) { _, focused in
             if !focused { _ = commitPromptDraft() }
+        }
+    }
+
+    private var previewSection: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.secondary.opacity(0.12))
+            if let made = gen.started?.asset,
+               let asset = model.asset(id: made) {
+                CanvasPreviewThumb(model: model, assetId: made)
+                    .clipShape(RoundedRectangle(cornerRadius: 12,
+                                                style: .continuous))
+            } else {
+                VStack(spacing: 6) {
+                    Image(systemName: AppModel.atlasTargetSymbol(gen.target))
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .background(
+                            Circle().fill(Color.secondary.opacity(0.14)))
+                    Text(gen.target == "image"
+                        ? String(localized: "Empty image node")
+                        : String(localized: "Empty node"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
+                .foregroundStyle(Color.secondary.opacity(0.35))
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: 140)
+    }
+
+    private var settingsDisclosure: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Button {
+                showSettings.toggle()
+            } label: {
+                Label(showSettings
+                    ? String(localized: "Collapse settings")
+                    : String(localized: "Expand settings"),
+                      systemImage: "slider.horizontal.3")
+                    .font(.callout.weight(.medium))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .buttonStyle(.plain)
+            if showSettings {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        if isImage { functionSection }
+                        if isImage || isVideo { aspectSection }
+                        if isImage { imageSettingsSection }
+                        if gen.target == "video" {
+                            TextField(String(localized: "Seconds"),
+                                      text: $secondsText,
+                                      onCommit: commitSeconds)
+                                .textFieldStyle(.roundedBorder)
+                                .disabled(frozen)
+                            Picker(String(localized: "Keyframe"),
+                                   selection: $keyframes) {
+                                Text(String(localized: "First")).tag("")
+                                Text(String(localized: "Last only")).tag("last")
+                            }
+                            .onChange(of: keyframes) { _, newValue in
+                                guard let current = model.canvasGenerateNode(gen.id),
+                                      newValue != (current.extra?.keyframes ?? "") else {
+                                    return
+                                }
+                                model.setCanvasGeneration(
+                                    gen.id, ["extra": ["keyframes": newValue]])
+                            }
+                            .disabled(frozen)
+                        }
+                        Picker(String(localized: "Preference"),
+                               selection: $preference) {
+                            Text(String(localized: "Speed")).tag("speed")
+                            Text(String(localized: "Balanced")).tag("balanced")
+                            Text(String(localized: "Quality")).tag("quality")
+                        }
+                        .pickerStyle(.segmented)
+                        .onChange(of: preference) { _, newValue in
+                            guard let current = model.canvasGenerateNode(gen.id),
+                                  newValue != current.preference else { return }
+                            model.setCanvasGeneration(
+                                gen.id, ["preference": newValue])
+                        }
+                        .disabled(frozen)
+                        TextField(String(localized: "Seed"), text: $seedText,
+                                  onCommit: commitSeed)
+                            .textFieldStyle(.roundedBorder)
+                            .disabled(frozen)
+                    }
+                    .padding(10)
+                }
+                .frame(maxHeight: 220)
+                .background(Color.secondary.opacity(0.06),
+                            in: RoundedRectangle(cornerRadius: 10,
+                                                style: .continuous))
+            }
+        }
+    }
+
+    private var settingsSummary: String {
+        let functionTitle = functionOptions.first {
+            $0.id == selectedFunction
+        }?.title ?? selectedFunction
+        let ratioTitle: String
+        if selectedRatioLabel == "follow" {
+            ratioTitle = String(localized: "Follow First Image")
+        } else if let label = selectedRatioLabel {
+            ratioTitle = selectedTier == "original" ? label
+                : "\(label) · \(selectedTier)"
+        } else {
+            ratioTitle = String(localized: "Custom Size")
+        }
+        return "\(functionTitle) · \(ratioTitle)"
+    }
+
+    private var bottomBar: some View {
+        HStack(spacing: 6) {
+            Button {
+                showSettings.toggle()
+            } label: {
+                Image(systemName: "arrow.up.left.and.down.right")
+                    .font(.callout)
+            }
+            .buttonStyle(.plain)
+            .help(String(localized: "Expand settings"))
+            Button {
+                model.enhanceCanvasGenerationPrompt(gen.id)
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "wand.and.stars")
+                    Text(String(localized: "Enhance Prompt"))
+                        .lineLimit(1)
+                }
+                .font(.callout)
+            }
+            .buttonStyle(.plain)
+            .disabled(frozen || promptDraft.isEmpty)
+            Menu {
+                Button(String(localized: "Auto")) { localModel = "" }
+                ForEach(modelOptions) { m in
+                    Button(m.name) { localModel = m.id }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(modelDisplayName)
+                        .lineLimit(1)
+                        .frame(maxWidth: 110, alignment: .leading)
+                    Image(systemName: "chevron.down")
+                        .font(.caption2)
+                }
+                .font(.callout)
+            }
+            .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .onChange(of: localModel) { _, newValue in
+                guard let current = model.canvasGenerateNode(gen.id),
+                      newValue != current.model else { return }
+                model.setCanvasGeneration(gen.id, ["model": newValue])
+            }
+            .disabled(frozen)
+            Spacer()
+            Button {
+                showSettings.toggle()
+            } label: {
+                Label(settingsSummary,
+                      systemImage: "sliders.horizontal.3")
+                    .font(.caption)
+                    .lineLimit(1)
+                    .frame(maxWidth: 120, alignment: .leading)
+            }
+            .buttonStyle(.bordered)
+            if gen.started == nil {
+                Button {
+                    guard commitPromptDraft() else { return }
+                    model.startCanvasGeneration(gen.id)
+                } label: {
+                    Image(systemName: "arrow.up")
+                        .frame(width: 36, height: 36)
+                }
+                .buttonStyle(.borderedProminent)
+                .clipShape(Circle())
+                .help(String(localized: "Run"))
+            } else {
+                Button(String(localized: "Duplicate")) {
+                    model.duplicateCanvasGeneration(gen.id)
+                }
+            }
+        }
+    }
+
+    private var functionSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(String(localized: "Function"))
+                .font(.subheadline.weight(.semibold))
+            LazyVGrid(
+                columns: [GridItem(.flexible()), GridItem(.flexible())],
+                alignment: .leading, spacing: 8) {
+                ForEach(functionOptions, id: \.id) { option in
+                    settingChip(title: option.title,
+                                selected: selectedFunction == option.id) {
+                        selectFunction(option.id)
+                    }
+                }
+            }
+        }
+    }
+
+    private var aspectSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(String(localized: "Canvas Ratio"))
+                .font(.subheadline.weight(.semibold))
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible()), count: 3),
+                alignment: .leading, spacing: 8) {
+                settingChip(title: String(localized: "Follow First Image"),
+                            selected: selectedRatioLabel == "follow") {
+                    selectRatio("follow")
+                }
+                ForEach(CanvasGraph.CanvasNodeAspect.ratios, id: \.label) {
+                    entry in
+                    settingChip(title: entry.label,
+                                selected: selectedRatioLabel == entry.label) {
+                        selectRatio(entry.label)
+                    }
+                }
+            }
+            Text(String(localized: "Reference Resolution"))
+                .font(.subheadline.weight(.semibold))
+                .padding(.top, 4)
+            HStack(spacing: 8) {
+                ForEach(["1k", "1.5k", "2k", "original"], id: \.self) {
+                    tier in
+                    settingChip(
+                        title: tier == "original"
+                            ? String(localized: "Original") : tier,
+                        selected: selectedTier == tier) {
+                        selectTier(tier)
+                    }
+                }
+            }
+            if selectedRatioLabel == nil {
+                Text(String(localized: "Custom Size"))
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.top, 4)
+                HStack {
+                    TextField(String(localized: "Width"),
+                              text: $widthText,
+                              onCommit: commitDimensions)
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(frozen)
+                    TextField(String(localized: "Height"),
+                              text: $heightText,
+                              onCommit: commitDimensions)
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(frozen)
+                }
+            }
+        }
+    }
+
+    private var imageSettingsSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(String(localized: "Image Settings"))
+                .font(.subheadline.weight(.semibold))
+            Toggle(String(localized: "Transparent Background"),
+                   isOn: Binding(
+                       get: { transparentOn },
+                       set: { transparentOn = $0; setExtra(["transparent": $0]) }))
+                .disabled(frozen)
+            Text(String(localized: "Generate Count"))
+                .font(.subheadline.weight(.semibold))
+                .padding(.top, 4)
+            LazyVGrid(
+                columns: Array(repeating: GridItem(.flexible()), count: 4),
+                alignment: .leading, spacing: 8) {
+                ForEach(1...9, id: \.self) { count in
+                    settingChip(title: String(count),
+                                selected: batchCount == count) {
+                        setBatch(count)
+                    }
+                }
+            }
+            TextField("", text: $countText, onCommit: commitCountText)
+                .textFieldStyle(.roundedBorder)
+                .frame(maxWidth: 120)
+                .disabled(frozen)
+        }
+    }
+
+    private var referencesSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(String(localized: "Reference Content"))
+                .font(.headline)
+            HStack(spacing: 10) {
+                if !gen.refs.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 10) {
+                            ForEach(Array(gen.refs.enumerated()),
+                                    id: \.element) {
+                                index, assetId in
+                                CanvasRefThumb(model: model, assetId: assetId,
+                                               index: index,
+                                               generationID: gen.id,
+                                               frozen: frozen)
+                            }
+                        }
+                    }
+                }
+                Button {
+                    showRefPicker = true
+                } label: {
+                    Image(systemName: "plus")
+                        .frame(width: 48, height: 48)
+                        .background(
+                            RoundedRectangle(cornerRadius: 8,
+                                             style: .continuous)
+                                .strokeBorder(style: StrokeStyle(
+                                    lineWidth: 1, dash: [4, 3])))
+                }
+                .buttonStyle(.plain)
+                .disabled(frozen)
+            }
+            if gen.refs.isEmpty {
+                Text(String(localized: "Drag from a node output to this node."))
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 
@@ -2270,6 +2689,26 @@ private struct CanvasGenerationInspector: View {
         seedText = gen.seed >= 0 ? String(gen.seed) : ""
         preference = gen.preference
         keyframes = gen.extra?.keyframes ?? ""
+        selectedFunction = gen.extra?.function
+            ?? (gen.refs.isEmpty ? "text" : "multi")
+        transparentOn = gen.extra?.transparent == true
+        batchCount = gen.extra?.batch ?? 1
+        countText = String(batchCount)
+        if gen.width <= 0 || gen.height <= 0 {
+            selectedRatioLabel = "follow"
+            selectedTier = "original"
+        } else if let ratio = CanvasGraph.CanvasNodeAspect.ratio(
+            forWidth: gen.width, height: gen.height),
+            let entry = CanvasGraph.CanvasNodeAspect.ratios.first(
+                where: { $0.width == ratio.0 && $0.height == ratio.1 }) {
+            selectedRatioLabel = entry.label
+            selectedTier = CanvasGraph.CanvasNodeAspect.tier(
+                forLongestSide: max(gen.width, gen.height))
+        } else {
+            selectedRatioLabel = nil
+            selectedTier = CanvasGraph.CanvasNodeAspect.tier(
+                forLongestSide: max(gen.width, gen.height))
+        }
         adoptPromptSnapshot(promptSnapshot(for: gen))
     }
 
@@ -2327,6 +2766,158 @@ private struct CanvasGenerationInspector: View {
         } else if let seed = Int64(seedText) {
             model.setCanvasGeneration(gen.id, ["seed": seed])
         }
+    }
+}
+
+/// The expanded node's preview: the result's thumbnail, filling the box.
+private struct CanvasPreviewThumb: View {
+    @Bindable var model: AppModel
+    let assetId: String
+    @State private var thumb: CGImage?
+
+    var body: some View {
+        Group {
+            if let thumb {
+                Image(decorative: thumb, scale: 1)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                Color.secondary.opacity(0.12)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .task(id: assetId) {
+            guard let core = model.core, let project = model.projectId else {
+                thumb = nil
+                return
+            }
+            let fallbackPath = model.asset(id: assetId)?.path
+            thumb = await Task.detached(priority: .utility) {
+                if let url = core.thumbnail(project: project, asset: assetId,
+                                            maxPixels: 480),
+                   let image = AppModel.loadImage(url) {
+                    return image
+                }
+                if let url = core.thumbnail(project: project, asset: assetId,
+                                            maxPixels: 480, plain: true),
+                   let image = AppModel.loadImage(url) {
+                    return image
+                }
+                if let fallbackPath {
+                    return AppModel.loadImage(URL(fileURLWithPath: fallbackPath))
+                }
+                return nil
+            }.value
+        }
+    }
+}
+
+/// One reference in the expanded node's reference row: its thumbnail with
+/// a number badge, and the small reorder/remove controls below it.
+private struct CanvasRefThumb: View {
+    @Bindable var model: AppModel
+    let assetId: String
+    let index: Int
+    let generationID: String
+    let frozen: Bool
+    @State private var thumb: CGImage?
+
+    var body: some View {
+        VStack(spacing: 2) {
+            ZStack(alignment: .topLeading) {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Color.secondary.opacity(0.12))
+                    .overlay {
+                        if let thumb {
+                            Image(decorative: thumb, scale: 1)
+                                .resizable()
+                                .scaledToFill()
+                        } else {
+                            Image(systemName: "photo")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 8,
+                                                style: .continuous))
+                Text("\(index + 1)")
+                    .font(.caption2.bold())
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(Color.black.opacity(0.6)))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: 48, height: 48)
+            HStack(spacing: 2) {
+                Button("↑") {
+                    guard index > 0 else { return }
+                    var refs = model.canvasGenerateNode(generationID)?.refs
+                        ?? []
+                    refs.swapAt(index, index - 1)
+                    model.reorderCanvasRefs(generationID, refs)
+                }
+                .disabled(frozen || index == 0)
+                Button("↓") {
+                    guard let refs = model.canvasGenerateNode(generationID)?.refs,
+                          index + 1 < refs.count else { return }
+                    var next = refs
+                    next.swapAt(index, index + 1)
+                    model.reorderCanvasRefs(generationID, next)
+                }
+                .disabled(frozen || index + 1 >= (model.canvasGenerateNode(
+                    generationID)?.refs.count ?? 0))
+                Button("×") {
+                    model.disconnectCanvas(from: "asset:\(assetId)",
+                                           to: "gen:\(generationID)")
+                }
+                .disabled(frozen)
+            }
+            .buttonStyle(.plain)
+            .font(.caption2)
+        }
+        .task(id: assetId) {
+            guard let core = model.core, let project = model.projectId,
+                  let asset = model.asset(id: assetId),
+                  asset.kind == "image" else {
+                thumb = nil
+                return
+            }
+            thumb = await Task.detached(priority: .utility) {
+                core.thumbnail(project: project, asset: assetId, maxPixels: 96)
+                    .flatMap { AppModel.loadImage($0) }
+            }.value
+        }
+    }
+}
+
+private struct CanvasRefPicker: View {
+    @Bindable var model: AppModel
+    let generationID: String
+    @Binding var isPresented: Bool
+
+    var body: some View {
+        NavigationStack {
+            List(model.assets) { asset in
+                Button {
+                    model.connectCanvas(from: "asset:\(asset.id)",
+                                        to: "gen:\(generationID)")
+                    isPresented = false
+                } label: {
+                    HStack {
+                        Image(systemName: asset.kind == "image" ? "photo"
+                                      : asset.kind == "video" ? "film"
+                                      : asset.kind == "audio" ? "waveform"
+                                      : "doc.text")
+                        Text(asset.name)
+                        Spacer()
+                        Text(asset.kind)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            .navigationTitle(String(localized: "Reference Content"))
+        }
+        .frame(width: 420, height: 480)
     }
 }
 

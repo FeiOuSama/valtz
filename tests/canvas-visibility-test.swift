@@ -41,6 +41,31 @@ struct CanvasVisibilityTests {
                 && !CanvasGraph.shouldHandleDelete(keyCode: 48, textEditing: false),
               "Delete and Forward Delete remove canvas nodes only outside text editing")
 
+        let wide = CanvasGraph.CanvasNodeAspect.dimensions(ratio: (16, 9), longestSide: 1024)
+        let tall = CanvasGraph.CanvasNodeAspect.dimensions(ratio: (9, 16), longestSide: 1536)
+        let fourThree = CanvasGraph.CanvasNodeAspect.dimensions(ratio: (4, 3), longestSide: 2048)
+        let threeTwo = CanvasGraph.CanvasNodeAspect.dimensions(ratio: (3, 2), longestSide: 1024)
+        check(wide.width == 1024 && wide.height == 576
+                && tall.width == 864 && tall.height == 1536
+                && fourThree.width == 2048 && fourThree.height == 1536
+                && threeTwo.width == 1024 && threeTwo.height == 688,
+              "aspect ratios must keep the longest side and align the other to 16")
+        let wideRatio = CanvasGraph.CanvasNodeAspect.ratio(forWidth: 1024, height: 576)
+        let tallRatio = CanvasGraph.CanvasNodeAspect.ratio(forWidth: 864, height: 1536)
+        check(wideRatio?.0 == 16 && wideRatio?.1 == 9
+                && tallRatio?.0 == 9 && tallRatio?.1 == 16
+                && CanvasGraph.CanvasNodeAspect.ratio(forWidth: 0, height: 0) == nil
+                && CanvasGraph.CanvasNodeAspect.ratio(forWidth: 1000, height: 333) == nil,
+              "only known aspect ratios round-trip from stored dimensions")
+        check(CanvasGraph.CanvasNodeAspect.longestSide(forTier: "1k") == 1024
+                && CanvasGraph.CanvasNodeAspect.longestSide(forTier: "1.5k") == 1536
+                && CanvasGraph.CanvasNodeAspect.longestSide(forTier: "2k") == 2048
+                && CanvasGraph.CanvasNodeAspect.longestSide(forTier: "original") == nil
+                && CanvasGraph.CanvasNodeAspect.tier(forLongestSide: 2000) == "2k"
+                && CanvasGraph.CanvasNodeAspect.tier(forLongestSide: 1300) == "1.5k"
+                && CanvasGraph.CanvasNodeAspect.tier(forLongestSide: 900) == "1k",
+              "reference-resolution tiers map to longest sides and back")
+
         var state = CanvasVisibilityState()
         state.hide("generation-1")
         check(state.isHidden("generation-1"))

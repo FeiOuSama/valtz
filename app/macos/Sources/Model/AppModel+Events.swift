@@ -289,6 +289,11 @@ extension AppModel {
                 enhanceDraft = p["prompt"] as? String ?? enhanceDraft
             }
         case "assist.enhanced":
+            if let job = ev.job,
+               let nodeId = canvasEnhanceJobs.removeValue(forKey: job),
+               let text = p["prompt"] as? String, !text.isEmpty {
+                applyCanvasEnhancedPrompt(nodeId, text: text)
+            }
             if ev.job == enhanceJob {
                 var e = EnhancedPrompt(
                     prompt: p["prompt"] as? String ?? "",

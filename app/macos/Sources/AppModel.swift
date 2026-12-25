@@ -150,6 +150,8 @@ final class AppModel: TuningHost {
     @ObservationIgnored var canvasPersistedState: [String: Any]?
     @ObservationIgnored var canvasReloadGeneration: UInt64 = 0
     @ObservationIgnored var canvasReloadTask: Task<Void, Never>?
+    /// Enhance-prompt jobs started from a canvas node: job -> node id.
+    @ObservationIgnored var canvasEnhanceJobs: [String: String] = [:]
 
     /// VIEW ONLY (DESIGN §10a): the editor as a viewer -- the ☰ column's
     /// eye, or Tab where nothing in the window takes keys. The stage
