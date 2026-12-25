@@ -17671,6 +17671,25 @@ Controller::on_build_event_(const engine::JobEvent& ev)
       break;
     }
     finish_job_(ev.job, JobState::Finished, rec ? rec->message : "");
+    // The node's started.asset was written at start, when the job had
+    // no result yet: lay the finished asset on it, so the node's
+    // preview shows the picture as soon as the job lands.
+    if (rec && !rec->asset.is_nil()) {
+      if (project::Project* p = project(rec->project)) {
+        if (auto nodes = p->generate_nodes(); nodes.ok()) {
+          bool changed = false;
+          for (auto& n : *nodes) {
+            if (jget<std::string>(
+                    jget(n, "started", Json::object()), "job", "") ==
+                ev.job.str()) {
+              n["started"]["asset"] = rec->asset.str();
+              changed = true;
+            }
+          }
+          if (changed) { (void)p->set_generate_nodes(*nodes); }
+        }
+      }
+    }
     Json d = Json::object();
     if (rec) {
       d = {{"project", rec->project}, {"asset", rec->asset}};

@@ -410,6 +410,12 @@ extension AppModel {
         jobs[job]?.phase = nil
         if !tasks.isEmpty || taskContexts[job] != nil { reloadTasks() }
         if state == "finished" { jobs[job]?.progress = 1 }
+        // The node's started.asset is laid on at finish, after the last
+        // assets.changed: re-read the canvas's generation nodes now, or
+        // its preview keeps the pre-result snapshot until the next event.
+        if state == "finished", screen == .canvas {
+            reloadCanvasGenerateNodes()
+        }
         // A generation landed in this project: saved, where it says so.
         if state == "finished", let j = jobs[job], j.purpose == "build",
            j.project == projectId, document.autosave == "generation" {

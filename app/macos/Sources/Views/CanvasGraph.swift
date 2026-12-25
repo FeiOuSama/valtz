@@ -106,6 +106,31 @@ enum CanvasNodeAspect {
             if longestSide >= 1280 { return "1.5k" }
             return "1k"
         }
+
+        /// The display size for an image node holding a real picture:
+        /// its true ratio, fitted inside a 420x420 box and never
+        /// narrower than 200pt, so small pictures stay legible.
+        /// `maxWidth`/`maxHeight` additionally cap it to the viewport,
+        /// so a grown node never runs off the visible canvas.
+        static func imageNodeSize(pixelWidth: Int, pixelHeight: Int,
+                                  maxWidth: CGFloat = 420,
+                                  maxHeight: CGFloat = 420)
+            -> CGSize {
+            guard pixelWidth > 0, pixelHeight > 0 else {
+                return CGSize(width: 280, height: 200)
+            }
+            var scale = min(maxWidth / Double(pixelWidth),
+                            maxHeight / Double(pixelHeight))
+            if Double(pixelWidth) * scale < 200 {
+                scale = 200.0 / Double(pixelWidth)
+            }
+            // The min-width bump may push past the height cap: re-fit.
+            if Double(pixelHeight) * scale > maxHeight {
+                scale = maxHeight / Double(pixelHeight)
+            }
+            return CGSize(width: Double(pixelWidth) * scale,
+                          height: Double(pixelHeight) * scale)
+        }
     }
 
     /// A prompt owned by a generation is edited inside that generation, not

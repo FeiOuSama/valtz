@@ -66,6 +66,28 @@ struct CanvasVisibilityTests {
                 && CanvasGraph.CanvasNodeAspect.tier(forLongestSide: 900) == "1k",
               "reference-resolution tiers map to longest sides and back")
 
+        let squareSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
+            pixelWidth: 1024, pixelHeight: 1024)
+        let wideSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
+            pixelWidth: 1920, pixelHeight: 1080)
+        let tallSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
+            pixelWidth: 1080, pixelHeight: 1920)
+        let smallSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
+            pixelWidth: 100, pixelHeight: 50)
+        func near(_ a: CGFloat, _ b: CGFloat) -> Bool {
+            abs(a - b) < 0.01
+        }
+        check(near(squareSize.width, 420) && near(squareSize.height, 420)
+                && near(wideSize.width, 420) && near(wideSize.height, 236.25)
+                && near(tallSize.width, 236.25) && near(tallSize.height, 420)
+                && near(smallSize.width, 420) && near(smallSize.height, 210),
+              "image nodes must take the real image's ratio inside the 420 cap")
+        let capped = CanvasGraph.CanvasNodeAspect.imageNodeSize(
+            pixelWidth: 1024, pixelHeight: 1024,
+            maxWidth: 300, maxHeight: 200)
+        check(near(capped.width, 200) && near(capped.height, 200),
+              "image nodes must fit inside a smaller viewport cap")
+
         var state = CanvasVisibilityState()
         state.hide("generation-1")
         check(state.isHidden("generation-1"))

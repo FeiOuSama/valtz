@@ -401,13 +401,73 @@ extension AppModel {
     }
 
     func canvasDisplaySize(for node: CanvasNode) -> CGSize {
-        // A generation node is always just its picture: the result, or a
-        // default poster when nothing has been made yet. Selecting it
-        // floats the prompt panel below it (see CanvasView).
+        // An image node takes its real picture's ratio (fitted in a
+        // 420 box); before anything is made it keeps the default
+        // poster size. Selecting a generation node floats the prompt
+        // panel below it (see CanvasView).
+        if node.kind == .generation,
+           let gen = node.generateNodeId.flatMap({ canvasGenerateNode($0) }),
+           let made = canvasGenerationResultAsset(gen),
+           let frame = asset(id: made)?.info?.frame,
+           frame.w > 0, frame.h > 0 {
+            return CanvasGraph.CanvasNodeAspect.imageNodeSize(
+                pixelWidth: frame.w, pixelHeight: frame.h,
+                maxWidth: viewportCap(axis: .width),
+                maxHeight: viewportCap(axis: .height))
+        }
+        if node.kind == .asset, let assetId = node.assetId,
+           let frame = asset(id: assetId)?.info?.frame,
+           frame.w > 0, frame.h > 0 {
+            return CanvasGraph.CanvasNodeAspect.imageNodeSize(
+                pixelWidth: frame.w, pixelHeight: frame.h,
+                maxWidth: viewportCap(axis: .width),
+                maxHeight: viewportCap(axis: .height))
+        }
         if node.kind == .generation {
             return CGSize(width: 280, height: 200)
         }
         return node.size
+    }
+
+    /// The largest display size the viewport can hold for an image node:
+    /// 420pt, or the viewport minus a small margin when it is smaller.
+    private func viewportCap(axis: CanvasViewportAxis) -> CGFloat {
+        let extent = axis == .width ? canvasViewportSize.width
+                                    : canvasViewportSize.height
+        guard extent > 0 else { return 420 }
+        return max(140, min(420, extent - 24))
+    }
+
+    private enum CanvasViewportAxis { case width, height }
+
+    /// Pull nodes back inside the viewport when a grown display size
+    /// (a result landing at the real image's ratio) pushes them past
+    /// an edge. Runs after generation nodes sync, before persisting.
+    private func keepCanvasNodesInViewport() {
+        let viewport = canvasViewportSize
+        guard viewport.width > 0, viewport.height > 0 else { return }
+        let margin: CGFloat = 8
+        for i in canvasNodes.indices {
+            let node = canvasNodes[i]
+            let screen = canvasScreenPoint(forWorld: node.position)
+            let size = canvasDisplaySize(for: node)
+            var dx: CGFloat = 0
+            var dy: CGFloat = 0
+            if screen.x < margin { dx = margin - screen.x }
+            else if screen.x + size.width * canvasZoom > viewport.width - margin {
+                dx = (viewport.width - margin)
+                    - (screen.x + size.width * canvasZoom)
+            }
+            if screen.y < margin { dy = margin - screen.y }
+            else if screen.y + size.height * canvasZoom > viewport.height - margin {
+                dy = (viewport.height - margin)
+                    - (screen.y + size.height * canvasZoom)
+            }
+            guard dx != 0 || dy != 0 else { continue }
+            canvasNodes[i].position = CGPoint(
+                x: node.position.x + dx / max(0.1, canvasZoom),
+                y: node.position.y + dy / max(0.1, canvasZoom))
+        }
     }
 
     func canvasGenerateNode(_ id: String) -> GenerateNodeDTO? {
@@ -504,6 +564,7 @@ extension AppModel {
             }
             return true
         }
+        keepCanvasNodesInViewport()
         persistCanvas()
     }
 
@@ -1195,10 +1256,37 @@ extension AppModel {
             return "running"
         }
         if jobs[started.job]?.state == "failed" { return "failed" }
-        guard let made = started.asset, asset(id: made) != nil else {
+        guard canvasGenerationResultAsset(gen) != nil else {
             return "gone"
         }
         return "made"
+    }
+
+    /// The asset a started node made: its recorded `started.asset`, else
+    /// the finished job's asset (recorded before the node is re-read).
+    func canvasGenerationResultAsset(_ gen: GenerateNodeDTO) -> String? {
+        if let made = gen.started?.asset, asset(id: made) != nil {
+            return made
+        }
+        if let started = gen.started,
+           let made = tasks.first(where: { $0.job == started.job })?.asset,
+           !made.isEmpty, asset(id: made) != nil {
+            return made
+        }
+        return nil
+    }
+
+    /// The running job's progress (0-1), or nil when the node is not
+    /// running. Drives the card's and panel's progress indicators.
+    func canvasGenerationProgress(_ gen: GenerateNodeDTO) -> Double? {
+        guard let started = gen.started else { return nil }
+        if let job = jobs[started.job],
+           job.state == "queued" || job.state == "running" {
+            return min(1, max(0, job.progress))
+        }
+        // Just queued, before the job record lands: still running.
+        if tasks.contains(where: { $0.job == started.job }) { return 0 }
+        return nil
     }
 
     func canvasRole(assetId: String, in gen: GenerateNodeDTO) -> String? {
@@ -1357,22 +1445,24 @@ struct CanvasView: View {
 
     /// The prompt panel that floats below a selected generation node:
     /// reference content, prompt input and the bottom bar -- the node
-    /// itself stays a picture card. Placed in screen space under the
-    /// node, flipped above it when there is no room below.
+    /// itself stays a picture card. Always placed in screen space below
+    /// the node, even when the panned canvas leaves no room for it.
     private func generationPanelOverlay(_ viewport: CGSize,
                                         node: CanvasNode,
                                         gen: GenerateNodeDTO) -> some View {
-        let panelSize = CGSize(width: 340, height: 420)
+        // Wider than tall, like the reference panel: room for the
+        // reference row and a wide prompt field.
+        let panelSize = CGSize(width: 560, height: 360)
         let origin = model.canvasScreenPoint(forWorld: node.position)
         let nodeScreenSize = CGSize(
             width: model.canvasDisplaySize(for: node).width * model.canvasZoom,
             height: model.canvasDisplaySize(for: node).height * model.canvasZoom)
-        var x = origin.x + nodeScreenSize.width / 2 - panelSize.width / 2
-        var y = origin.y + nodeScreenSize.height + 12
-        if y + panelSize.height > viewport.height {
-            y = max(8, origin.y - panelSize.height - 12)
-        }
-        x = min(max(8, x), max(8, viewport.width - panelSize.width - 8))
+        // Always below the node, even when the canvas has been panned so
+        // the panel runs off the bottom of the viewport.
+        let x = min(max(8, origin.x + nodeScreenSize.width / 2
+                            - panelSize.width / 2),
+                    max(8, viewport.width - panelSize.width - 8))
+        let y = origin.y + nodeScreenSize.height + 12
         return ZStack {
             CanvasGenerationInspector(model: model, gen: gen)
                 .frame(width: panelSize.width, height: panelSize.height)
@@ -1586,6 +1676,11 @@ struct CanvasView: View {
                     screenLocation: location,
                     worldLocation: model.canvasWorldPoint(forScreen: location))
                 nodePickerFocused = true
+            }
+            // A single click on empty canvas clears the selection, folding
+            // the selected node's prompt panel away.
+            .onTapGesture(count: 1) {
+                model.canvasSelected = []
             }
             .overlay {
                 Canvas { context, _ in
@@ -1948,11 +2043,28 @@ private struct CanvasGenerationNode: View {
 
     var body: some View {
         ZStack {
-            if let made = gen.started?.asset,
-               let asset = model.asset(id: made) {
+            if let made = model.canvasGenerationResultAsset(gen) {
                 CanvasPreviewThumb(model: model, assetId: made)
             } else {
                 defaultPoster
+            }
+            if let progress = model.canvasGenerationProgress(gen) {
+                Color.black.opacity(0.25)
+                VStack(spacing: 8) {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .controlSize(.large)
+                    Text("\(Int(progress * 100))%")
+                        .font(.headline.weight(.semibold))
+                        .foregroundStyle(.white)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                VStack {
+                    Spacer()
+                    ProgressView(value: progress)
+                        .progressViewStyle(.linear)
+                        .frame(maxWidth: .infinity)
+                }
             }
             VStack {
                 HStack {
@@ -2230,30 +2342,37 @@ private struct CanvasGenerationInspector: View {
     private func commitPromptDraft() -> Bool {
         guard !frozen else { return true }
         guard promptEditor.conflict == nil else { return false }
-        guard let acknowledged = acknowledgedPrompt,
-              let expectedText = acknowledged.text else {
-            syncPromptFromModel()
-            return false
+        // A single attempt can race an asset read (the snapshot's text
+        // not yet loaded, or a revision bump mid-commit): sync and
+        // retry once before giving up, so a click on Run starts.
+        for attempt in 0..<2 {
+            guard let acknowledged = acknowledgedPrompt,
+                  let expectedText = acknowledged.text else {
+                syncPromptFromModel()
+                if attempt == 0 { continue }
+                return false
+            }
+            switch model.setCanvasGenerationPrompt(
+                gen.id, promptDraft,
+                expectedPromptID: acknowledged.promptID,
+                expectedText: expectedText) {
+            case .saved(let snapshot):
+                guard snapshot.text != nil else { return false }
+                adoptPromptSnapshot(snapshot)
+                return true
+            case .conflict(let conflict):
+                promptEditor.conflicted(conflict)
+                return false
+            case .failed:
+                syncPromptFromModel()
+                if attempt == 1 {
+                    model.flash(String(localized: "Prompt not saved — try again."),
+                                level: .warning)
+                    return false
+                }
+            }
         }
-        let result = model.setCanvasGenerationPrompt(
-            gen.id, promptDraft,
-            expectedPromptID: acknowledged.promptID,
-            expectedText: expectedText)
-        switch result {
-        case .saved(let snapshot):
-            guard snapshot.text != nil else { return false }
-            adoptPromptSnapshot(snapshot)
-            return true
-        case .conflict(let conflict):
-            // Typing never clears this latch. Only the explicit recovery
-            // buttons below can resolve it.
-            promptEditor.conflicted(conflict)
-            return false
-        case .failed:
-            // Keep both the draft and the last acknowledged snapshot so a
-            // later commit can retry or detect an external edit.
-            return false
-        }
+        return false
     }
 
     private var modelOptions: [CatalogModel] {
@@ -2271,7 +2390,7 @@ private struct CanvasGenerationInspector: View {
     }
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
             settingsDisclosure
             referencesSection
             ZStack(alignment: .topLeading) {
@@ -2286,7 +2405,7 @@ private struct CanvasGenerationInspector: View {
                 }
                 TextEditor(text: promptBinding)
                     .font(.body)
-                    .frame(minHeight: 80, maxHeight: 140)
+                    .frame(minHeight: 80, maxHeight: .infinity)
                     .scrollContentBackground(.hidden)
                     .focused($promptFocused)
                 if let conflict = promptEditor.conflict {
@@ -2327,8 +2446,9 @@ private struct CanvasGenerationInspector: View {
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
                     .strokeBorder(Color.secondary.opacity(0.25))
             }
-            Spacer()
+            .frame(maxWidth: .infinity, alignment: .leading)
             bottomBar
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(10)
         .sheet(isPresented: $showRefPicker) {
@@ -2523,7 +2643,18 @@ private struct CanvasGenerationInspector: View {
                     .frame(maxWidth: 120, alignment: .leading)
             }
             .buttonStyle(.bordered)
-            if gen.started == nil {
+            if let progress = model.canvasGenerationProgress(gen) {
+                HStack(spacing: 6) {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .controlSize(.small)
+                    Text("\(Int(progress * 100))%")
+                        .font(.callout.weight(.semibold))
+                        .monospacedDigit()
+                }
+                .frame(width: 36, height: 36)
+                .help(String(localized: "Generating"))
+            } else if gen.started == nil {
                 Button {
                     guard commitPromptDraft() else { return }
                     model.startCanvasGeneration(gen.id)
@@ -2786,28 +2917,44 @@ private struct CanvasPreviewThumb: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: assetId) {
+        // Re-load when the asset itself changes, not only when the id
+        // does: a just-finished result may first arrive before its file
+        // is readable, and a single attempt would stay grey forever.
+        .task(id: "\(assetId)-\(model.asset(id: assetId)?.modified ?? 0)-\(model.asset(id: assetId)?.head ?? 0)") {
             guard let core = model.core, let project = model.projectId else {
                 thumb = nil
                 return
             }
             let fallbackPath = model.asset(id: assetId)?.path
-            thumb = await Task.detached(priority: .utility) {
-                if let url = core.thumbnail(project: project, asset: assetId,
-                                            maxPixels: 480),
-                   let image = AppModel.loadImage(url) {
-                    return image
+            for attempt in 0..<6 {
+                let image: CGImage? = await Task.detached(priority: .utility) {
+                    if let url = core.thumbnail(project: project,
+                                                asset: assetId,
+                                                maxPixels: 480),
+                       let image = AppModel.loadImage(url) {
+                        return image
+                    }
+                    if let url = core.thumbnail(project: project,
+                                                asset: assetId,
+                                                maxPixels: 480, plain: true),
+                       let image = AppModel.loadImage(url) {
+                        return image
+                    }
+                    if let fallbackPath,
+                       let image = AppModel.loadImage(
+                           URL(fileURLWithPath: fallbackPath)) {
+                        return image
+                    }
+                    return nil
+                }.value
+                if let image {
+                    thumb = image
+                    return
                 }
-                if let url = core.thumbnail(project: project, asset: assetId,
-                                            maxPixels: 480, plain: true),
-                   let image = AppModel.loadImage(url) {
-                    return image
+                if attempt < 5 {
+                    try? await Task.sleep(for: .milliseconds(400))
                 }
-                if let fallbackPath {
-                    return AppModel.loadImage(URL(fileURLWithPath: fallbackPath))
-                }
-                return nil
-            }.value
+            }
         }
     }
 }

@@ -56647,6 +56647,26 @@
           }
         }
       }
+    },
+    "Generating" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "生成中"
+          }
+        }
+      }
+    },
+    "Prompt not saved — try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "提示词未能保存，请重试。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

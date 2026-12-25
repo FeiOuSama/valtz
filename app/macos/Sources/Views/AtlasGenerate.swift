@@ -686,6 +686,7 @@ struct AtlasGenerateNode: View {
     let scale: CGFloat
     @State private var hovering = false
     @State private var lastClick = Date.distantPast
+    @State private var resultThumb: CGImage?
 
     private func u(_ v: CGFloat) -> CGFloat { v * scale }
     private var selected: Bool { model.atlasSelected == node.id }
@@ -693,6 +694,33 @@ struct AtlasGenerateNode: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: u(3)) {
+            if let made = gen.started?.asset,
+               let asset = model.asset(id: made) {
+                // The result, as soon as the job lands: the node's own
+                // preview, not only the separate asset card beside it.
+                Group {
+                    if let resultThumb {
+                        Image(decorative: resultThumb, scale: 1)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Color.secondary.opacity(0.12)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: u(48))
+                .clipShape(RoundedRectangle(cornerRadius: u(6),
+                                            style: .continuous))
+                .task(id: made) {
+                    guard let core = model.core, let project = model.projectId
+                    else { resultThumb = nil; return }
+                    resultThumb = await Task.detached(priority: .utility) {
+                        core.thumbnail(project: project, asset: made,
+                                       maxPixels: 160)
+                            .flatMap { AppModel.loadImage($0) }
+                    }.value
+                }
+            }
             HStack(spacing: u(5)) {
                 Image(systemName: AppModel.atlasTargetSymbol(gen.target))
                     .font(.system(size: u(11)))
