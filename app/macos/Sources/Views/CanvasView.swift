@@ -2826,7 +2826,7 @@ private struct CanvasGenerationInspector: View {
         if oldGen.extra?.function != newGen.extra?.function
             || oldGen.refs != newGen.refs {
             selectedFunction = newGen.extra?.function
-                ?? (newGen.refs.isEmpty ? "text" : "multi")
+                ?? (!isImage || newGen.refs.isEmpty ? "text" : "multi")
         }
         if oldGen.extra?.transparent != newGen.extra?.transparent {
             transparentOn = newGen.extra?.transparent == true
@@ -3183,9 +3183,9 @@ private struct CanvasGenerationInspector: View {
     }
 
     private var settingsSummary: String {
-        let functionTitle = functionOptions.first {
-            $0.id == selectedFunction
-        }?.title ?? selectedFunction
+        guard isImage || isVideo else {
+            return String(localized: "Settings")
+        }
         let ratioTitle: String
         if selectedRatioLabel == "follow" {
             ratioTitle = String(localized: "Follow First Image")
@@ -3195,7 +3195,14 @@ private struct CanvasGenerationInspector: View {
         } else {
             ratioTitle = String(localized: "Custom Size")
         }
-        return "\(functionTitle) · \(ratioTitle)"
+        // Edit functions (text-to-image, inpaint, ...) belong to image
+        // nodes only: a video or audio node has no function selector.
+        let functionTitle = isImage ? (functionOptions.first {
+            $0.id == selectedFunction
+        }?.title ?? selectedFunction) : nil
+        return [functionTitle, ratioTitle]
+            .compactMap { $0 }
+            .joined(separator: " · ")
     }
 
     private var bottomBar: some View {
@@ -3450,7 +3457,7 @@ private struct CanvasGenerationInspector: View {
         preference = gen.preference
         keyframes = gen.extra?.keyframes ?? ""
         selectedFunction = gen.extra?.function
-            ?? (gen.refs.isEmpty ? "text" : "multi")
+            ?? (!isImage || gen.refs.isEmpty ? "text" : "multi")
         transparentOn = gen.extra?.transparent == true
         batchCount = gen.extra?.batch ?? 1
         countText = String(batchCount)
