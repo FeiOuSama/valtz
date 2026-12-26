@@ -276,6 +276,33 @@ struct CanvasVisibilityTests {
         check(culled == ["near", "edge"],
               "cards intersecting the padded viewport are kept, far ones culled")
 
+        // A generation intent resolves the node's prompt and ordered refs into
+        // one typed description of what will actually be fed to the model.
+        let intent = CanvasGenerationIntent.resolve(
+            target: "video",
+            modelCapabilities: ["image-to-video"],
+            promptAssetID: "words",
+            refs: [(id: "pic", kind: "image"),
+                   (id: "clip", kind: "video")],
+            keyframes: nil)
+        check(intent.mode == .keyframes
+                && intent.promptSlot == "words"
+                && intent.slots.map(\.role) == ["first", "last"]
+                && intent.slots.map(\.assetID) == ["pic", "clip"],
+              "intent resolves prompt and ordered reference slots in one place")
+
+        let badIntent = CanvasGenerationIntent.resolve(
+            target: "video", modelCapabilities: ["image-to-video"],
+            promptAssetID: nil,
+            refs: [(id: "a", kind: "audio"),
+                   (id: "b", kind: "image"),
+                   (id: "c", kind: "image")])
+        check(badIntent.issues.contains { $0.code == "too-many-keyframes" }
+                && badIntent.issues.contains {
+                    $0.code == "keyframe-not-image" && $0.slotIndex == 0
+                },
+              "invalid keyframe inputs are flagged before a run starts")
+
         let squareSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
             pixelWidth: 1024, pixelHeight: 1024)
         let wideSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(

@@ -76,7 +76,8 @@ if(VALTZ_BUILD_APP)
     "${PROJECT_SOURCE_DIR}/app/macos/Sources/Views/CanvasGeometry.swift"
     "${PROJECT_SOURCE_DIR}/app/macos/Sources/Views/CanvasVisibilityState.swift"
     "${PROJECT_SOURCE_DIR}/app/macos/Sources/Views/CanvasBoard.swift"
-    "${PROJECT_SOURCE_DIR}/app/macos/Sources/Views/CanvasHitTest.swift")
+    "${PROJECT_SOURCE_DIR}/app/macos/Sources/Views/CanvasHitTest.swift"
+    "${PROJECT_SOURCE_DIR}/app/macos/Sources/Views/CanvasGenerationIntent.swift")
   target_compile_options(canvas_test PRIVATE
     "$<$<COMPILE_LANGUAGE:Swift>:-parse-as-library>")
   set_target_properties(canvas_test PROPERTIES Swift_LANGUAGE_VERSION 6)

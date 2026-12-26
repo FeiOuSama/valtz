@@ -1674,23 +1674,29 @@ extension AppModel {
         return nil
     }
 
-    func canvasRole(assetId: String, in gen: GenerateNodeDTO) -> String? {
-        let isPrompt = gen.prompt == assetId
-        guard isPrompt || gen.refs.contains(assetId),
-              let index = gen.refs.firstIndex(of: assetId) else { return nil }
+    /// One typed interpretation of what this generation will consume.
+    func canvasGenerationIntent(_ gen: GenerateNodeDTO) -> CanvasGenerationIntent {
         let caps = catalog.first { $0.id == gen.model }?.capabilities ?? []
-        let slots = CanvasGraph.generationSlots(
-            target: gen.target, modelCapabilities: caps,
+        return CanvasGenerationIntent.resolve(
+            target: gen.target,
+            modelCapabilities: caps,
+            promptAssetID: gen.prompt,
+            refs: gen.refs.map { (id: $0, kind: asset(id: $0)?.kind) },
             keyframes: gen.extra?.keyframes)
-        var role = CanvasGraph.referenceSlot(at: index, slots: slots,
-                                             isPrompt: isPrompt)
+    }
+
+    func canvasRole(assetId: String, in gen: GenerateNodeDTO) -> String? {
+        let intent = canvasGenerationIntent(gen)
+        if intent.promptSlot == assetId { return "prompt" }
+        guard let slot = intent.slots.first(where: { $0.assetID == assetId })
+        else { return nil }
         // Only a sound or clip can be the soundtrack's voice reference.
-        if role == "voice",
+        if slot.role == "voice",
            let kind = asset(id: assetId)?.kind,
            kind != "audio" && kind != "video" {
-            role = "reference"
+            return "reference"
         }
-        return role
+        return slot.role
     }
 
     func canvasDerivedEdges() -> [CanvasEdge] {
@@ -3200,6 +3206,22 @@ private struct CanvasGenerationInspector: View {
     /// Keyframes and references are model capabilities, not a toggle:
     /// FL2VA reads its first/last picture, Ref2VA reads the row as
     /// references. Auto with references also picks a reference model.
+    private var intentIssues: [CanvasIntentIssue] {
+        model.canvasGenerationIntent(gen).issues
+    }
+
+    private var intentIssueMessage: String {
+        guard let code = intentIssues.first?.code else { return "" }
+        switch code {
+        case "too-many-keyframes":
+            return String(localized: "Too many keyframe pictures for this model")
+        case "keyframe-not-image":
+            return String(localized: "Keyframes must be pictures")
+        default:
+            return String(localized: "This reference type is not supported by the model")
+        }
+    }
+
     private var videoMode: String {
         if localModel.isEmpty {
             return gen.refs.isEmpty ? "keyframes" : "reference"
@@ -3234,6 +3256,11 @@ private struct CanvasGenerationInspector: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             referencesSection
+            if !intentIssues.isEmpty {
+                Text(intentIssueMessage)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
             promptField
                 .disabled(frozen)
             bottomBar
@@ -3498,7 +3525,8 @@ private struct CanvasGenerationInspector: View {
                 .buttonStyle(.borderedProminent)
                 .clipShape(Circle())
                 .disabled(promptDraft.trimmingCharacters(
-                    in: .whitespacesAndNewlines).isEmpty)
+                    in: .whitespacesAndNewlines).isEmpty
+                    || !intentIssues.isEmpty)
                 .help(String(localized: "Run"))
             }
         }

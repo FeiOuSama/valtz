@@ -37625,6 +37625,36 @@
         }
       }
     },
+    "This reference type is not supported by the model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "此参考类型不被模型支持"
+          }
+        }
+      }
+    },
+    "Keyframes must be pictures" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "关键帧只能是图片"
+          }
+        }
+      }
+    },
+    "Too many keyframe pictures for this model" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "关键帧图片数量超过此模型上限"
+          }
+        }
+      }
+    },
     "T" : {
       "localizations" : {
         "zh-Hans" : {
