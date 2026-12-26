@@ -553,36 +553,27 @@ extension AppModel {
 
     private enum CanvasViewportAxis { case width, height }
 
-    /// Pull nodes back inside the viewport when a grown display size
-    /// (a result landing at the real image's ratio) pushes them past
-    /// an edge. Returns whether anything moved.
+    /// Explicit viewport fit (used when placing a newly created card).
+    /// Background data refreshes never call this: positions are user intent.
     @discardableResult
     func keepCanvasNodesInViewport() -> Bool {
         let viewport = canvasViewportSize
         guard viewport.width > 0, viewport.height > 0 else { return false }
-        let margin: CGFloat = 8
         var moved = false
         for i in canvasNodes.indices {
             let node = canvasNodes[i]
             let screen = canvasScreenPoint(forWorld: node.position)
             let size = canvasDisplaySize(for: node)
-            var dx: CGFloat = 0
-            var dy: CGFloat = 0
-            if screen.x < margin { dx = margin - screen.x }
-            else if screen.x + size.width * canvasZoom > viewport.width - margin {
-                dx = (viewport.width - margin)
-                    - (screen.x + size.width * canvasZoom)
-            }
-            if screen.y < margin { dy = margin - screen.y }
-            else if screen.y + size.height * canvasZoom > viewport.height - margin {
-                dy = (viewport.height - margin)
-                    - (screen.y + size.height * canvasZoom)
-            }
-            guard dx != 0 || dy != 0 else { continue }
+            let target = CanvasGeometry.visibleScreenOrigin(
+                screen,
+                screenSize: CGSize(width: size.width * canvasZoom,
+                                   height: size.height * canvasZoom),
+                viewport: viewport)
+            guard target != screen else { continue }
             moved = true
             canvasNodes[i].position = CGPoint(
-                x: node.position.x + dx / max(0.1, canvasZoom),
-                y: node.position.y + dy / max(0.1, canvasZoom))
+                x: node.position.x + (target.x - screen.x) / max(0.1, canvasZoom),
+                y: node.position.y + (target.y - screen.y) / max(0.1, canvasZoom))
         }
         return moved
     }
@@ -691,7 +682,6 @@ extension AppModel {
             }
             return true
         }
-        keepCanvasNodesInViewport()
         persistCanvas()
     }
 
@@ -2092,18 +2082,9 @@ struct CanvasView: View {
                 .onChange(of: proxy.size) { _, newSize in
                     model.canvasViewportSize = newSize
                 }
-                // A result landing grows a node to the real image's
-                // ratio; keep it inside the viewport as it grows.
-                .onChange(of: model.canvasGenerateNodes) { _, _ in
-                    if model.keepCanvasNodesInViewport() {
-                        model.persistCanvas()
-                    }
-                }
-                .onChange(of: model.assets) { _, _ in
-                    if model.keepCanvasNodesInViewport() {
-                        model.persistCanvas()
-                    }
-                }
+                // Card positions are user intent: an async result or
+                // asset reload only changes a card's display size, never
+                // the place the user put it.
             }
         }
         .sheet(isPresented: $showAssetPicker) {

@@ -195,6 +195,20 @@ struct CanvasVisibilityTests {
         check(overlayClamped == CGRect(x: 932, y: 8, width: 260, height: 200),
               "a floating overlay is clamped inside the viewport with an edge margin")
 
+        // A card already inside the viewport never moves when its result or
+        // size changes; only explicit creation/fit clamps an overflowing card.
+        check(CanvasGeometry.visibleScreenOrigin(
+                CGPoint(x: 100, y: 100),
+                screenSize: CGSize(width: 200, height: 150),
+                viewport: CGSize(width: 800, height: 600))
+                == CGPoint(x: 100, y: 100)
+                && CanvasGeometry.visibleScreenOrigin(
+                    CGPoint(x: 700, y: -20),
+                    screenSize: CGSize(width: 200, height: 150),
+                    viewport: CGSize(width: 800, height: 600))
+                    == CGPoint(x: 592, y: 8),
+              "visible cards stay put; only overflowing ones are clamped in")
+
         let squareSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
             pixelWidth: 1024, pixelHeight: 1024)
         let wideSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(

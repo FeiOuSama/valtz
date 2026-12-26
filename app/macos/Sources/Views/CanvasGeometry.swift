@@ -35,6 +35,26 @@ enum CanvasGeometry {
             size: size)
     }
 
+    /// Screen origin for a card of `screenSize`: unchanged while fully
+    /// visible, shifted just inside the viewport otherwise. Used only on
+    /// user-initiated placement so data refreshes never move the board.
+    static func visibleScreenOrigin(_ origin: CGPoint,
+                                    screenSize: CGSize,
+                                    viewport: CGSize) -> CGPoint {
+        guard viewport.width > 0, viewport.height > 0 else { return origin }
+        let margin = overlayMargin
+        var x = origin.x, y = origin.y
+        if x < margin { x = margin }
+        else if x + screenSize.width > viewport.width - margin {
+            x = viewport.width - margin - screenSize.width
+        }
+        if y < margin { y = margin }
+        else if y + screenSize.height > viewport.height - margin {
+            y = viewport.height - margin - screenSize.height
+        }
+        return CGPoint(x: x, y: y)
+    }
+
     static func screenPoint(world: CGPoint, zoom: CGFloat, offset: CGPoint) -> CGPoint {
         CGPoint(x: world.x * zoom + offset.x,
                 y: world.y * zoom + offset.y)
