@@ -51,6 +51,41 @@ struct CanvasIntentIssue: Equatable {
     let code: String
 }
 
+/// The parameters that determine a run's output and cost. Kept per node
+/// so the canvas can show what changed since the last run.
+struct CanvasRunParams: Equatable {
+    let promptAssetID: String?
+    let model: String
+    let preference: String
+    let width: Int
+    let height: Int
+    let seconds: Double
+    let seed: Int64
+    let refs: [String]
+}
+
+enum CanvasGenerationDiff {
+    /// Stable field names that differ between two runs, in display order.
+    static func changedFields(_ before: CanvasRunParams,
+                              _ after: CanvasRunParams) -> [String] {
+        var out: [String] = []
+        if before.promptAssetID != after.promptAssetID {
+            out.append("prompt")
+        }
+        if before.model != after.model { out.append("model") }
+        if before.preference != after.preference {
+            out.append("preference")
+        }
+        if before.width != after.width || before.height != after.height {
+            out.append("size")
+        }
+        if before.seconds != after.seconds { out.append("seconds") }
+        if before.seed != after.seed { out.append("seed") }
+        if before.refs != after.refs { out.append("refs") }
+        return out
+    }
+}
+
 /// One typed interpretation of what a generation will actually consume:
 /// its prompt, ordered reference slots and the mode that reads them.
 /// Replaces scattered string checks in both canvas UI and connection logic.

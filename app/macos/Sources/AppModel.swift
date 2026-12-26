@@ -152,6 +152,8 @@ final class AppModel: TuningHost {
     var canvasConnecting: CanvasConnectionDraft?
     var canvasConnectionDrop: CanvasConnectionDrop?
     var canvasViewportSize: CGSize = .zero
+    /// Last launched parameters per generation, for the pre-run diff.
+    @ObservationIgnored var canvasLastRun: [String: CanvasRunParams] = [:]
     @ObservationIgnored var canvasUndoHistory =
         CanvasUndoStack<CanvasBoardSnapshot>()
     @ObservationIgnored var canvasEditStart: CanvasBoardSnapshot?

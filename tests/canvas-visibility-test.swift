@@ -351,6 +351,21 @@ struct CanvasVisibilityTests {
                     == ["g2", "g1"],
               "results map to their producer and upstream lineage is traceable")
 
+        // Comparing the current settings with the last run's gives a concrete
+        // quality/cost feedback loop before spending another generation.
+        let runA = CanvasRunParams(promptAssetID: "p1", model: "m1",
+                                   preference: "balanced",
+                                   width: 1024, height: 576, seconds: 0,
+                                   seed: 7, refs: ["a"])
+        let runB = CanvasRunParams(promptAssetID: "p1", model: "m1",
+                                   preference: "quality",
+                                   width: 1024, height: 576, seconds: 0,
+                                   seed: 7, refs: ["a", "b"])
+        check(CanvasGenerationDiff.changedFields(runA, runB)
+                == ["preference", "refs"]
+                && CanvasGenerationDiff.changedFields(runA, runA).isEmpty,
+              "only fields that actually differ are reported")
+
         let squareSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
             pixelWidth: 1024, pixelHeight: 1024)
         let wideSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(

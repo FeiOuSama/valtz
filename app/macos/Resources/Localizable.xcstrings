@@ -4276,6 +4276,16 @@
         }
       }
     },
+    "Changed since last run: %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "与上次运行相比已改：%@"
+          }
+        }
+      }
+    },
     "Choose which one is heard" : {
       "localizations" : {
         "zh-Hans" : {

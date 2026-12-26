@@ -1494,9 +1494,20 @@ extension AppModel {
         resetCanvasGeneration(nodeId)
     }
 
+    func canvasRunParams(_ gen: GenerateNodeDTO) -> CanvasRunParams {
+        CanvasRunParams(promptAssetID: gen.prompt, model: gen.model,
+                        preference: gen.preference,
+                        width: gen.width, height: gen.height,
+                        seconds: gen.seconds, seed: gen.seed,
+                        refs: gen.refs)
+    }
+
     func startCanvasGeneration(_ nodeId: String) {
         guard let core, let projectId else { return }
         thawCanvasGeneration(nodeId)
+        if let current = canvasGenerateNode(nodeId) {
+            canvasLastRun[nodeId] = canvasRunParams(current)
+        }
         let r = core.generateNode(project: projectId, "start",
                                   ["node": nodeId])
         if !r.ok {
@@ -3427,6 +3438,17 @@ private struct CanvasGenerationInspector: View {
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
+                        }
+                    }
+                    if let last = model.canvasLastRun[gen.id] {
+                        let changed = CanvasGenerationDiff.changedFields(
+                            last, model.canvasRunParams(gen))
+                        if !changed.isEmpty {
+                            Text(String(format:
+                                String(localized: "Changed since last run: %@"),
+                                changed.joined(separator: ", ")))
+                                .font(.caption2)
+                                .foregroundStyle(Color.accentColor)
                         }
                     }
                     if isImage { functionSection }
