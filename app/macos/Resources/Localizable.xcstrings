@@ -56667,6 +56667,16 @@
           }
         }
       }
+    },
+    "Prompt snapshot not ready — try again." : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "提示词快照未就绪，请重试。"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"

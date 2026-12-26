@@ -2350,6 +2350,8 @@ private struct CanvasGenerationInspector: View {
                   let expectedText = acknowledged.text else {
                 syncPromptFromModel()
                 if attempt == 0 { continue }
+                model.flash(String(localized: "Prompt snapshot not ready — try again."),
+                            level: .warning)
                 return false
             }
             switch model.setCanvasGenerationPrompt(
@@ -2656,7 +2658,12 @@ private struct CanvasGenerationInspector: View {
                 .help(String(localized: "Generating"))
             } else if gen.started == nil {
                 Button {
-                    guard commitPromptDraft() else { return }
+                    // A commit hiccup must not swallow the click: when a
+                    // prompt is already linked, start with it anyway.
+                    if !commitPromptDraft(),
+                       currentGeneration.prompt == nil {
+                        return
+                    }
                     model.startCanvasGeneration(gen.id)
                 } label: {
                     Image(systemName: "arrow.up")
