@@ -3049,6 +3049,40 @@ private struct CanvasGenerationInspector: View {
         }
     }
 
+    /// Keyframes and references are model capabilities, not a toggle:
+    /// FL2VA reads its first/last picture, Ref2VA reads the row as
+    /// references. Auto with references also picks a reference model.
+    private var videoMode: String {
+        if localModel.isEmpty {
+            return gen.refs.isEmpty ? "keyframes" : "reference"
+        }
+        if model.catalog.first(where: { $0.id == localModel })?
+            .capabilities.contains("reference-to-video") == true {
+            return "reference"
+        }
+        return "keyframes"
+    }
+
+    private func selectVideoMode(_ mode: String) {
+        let installed = model.modelOptions(for: .video)
+        func cap(_ id: String, _ name: String) -> Bool {
+            model.catalog.first { $0.id == id }?.capabilities.contains(name)
+                == true
+        }
+        let chosen: String
+        if mode == "reference" {
+            chosen = installed.first { cap($0.model, "reference-to-video") }?.model
+                ?? "minimax-h3-ref2va"
+        } else {
+            chosen = installed.first { option in
+                model.catalog.first { $0.id == option.model }?.lastFrame == true
+            }?.model ?? installed.first { cap($0.model, "image-to-video") }?.model
+                ?? "minimax-h3-fl2va"
+        }
+        localModel = chosen
+        model.setCanvasGeneration(gen.id, ["model": chosen])
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             referencesSection
@@ -3137,20 +3171,38 @@ private struct CanvasGenerationInspector: View {
                                   onCommit: commitSeconds)
                             .textFieldStyle(.roundedBorder)
                             .disabled(frozen)
-                        Picker(String(localized: "Keyframe"),
-                               selection: $keyframes) {
-                            Text(String(localized: "First")).tag("")
-                            Text(String(localized: "Last only")).tag("last")
-                        }
-                        .onChange(of: keyframes) { _, newValue in
-                            guard let current = model.canvasGenerateNode(gen.id),
-                                  newValue != (current.extra?.keyframes ?? "") else {
-                                return
-                            }
-                            model.setCanvasGeneration(
-                                gen.id, ["extra": ["keyframes": newValue]])
+                        Picker(String(localized: "Video Mode"),
+                               selection: Binding(
+                                   get: { videoMode },
+                                   set: { selectVideoMode($0) })) {
+                            Text(String(localized: "Reference to video"))
+                                .tag("reference")
+                            Text(String(localized: "First and last"))
+                                .tag("keyframes")
                         }
                         .disabled(frozen)
+                        if videoMode == "keyframes" {
+                            Picker(String(localized: "Keyframe"),
+                                   selection: $keyframes) {
+                                Text(String(localized: "First")).tag("")
+                                Text(String(localized: "Last only"))
+                                    .tag("last")
+                            }
+                            .onChange(of: keyframes) { _, newValue in
+                                guard let current = model.canvasGenerateNode(
+                                    gen.id),
+                                    newValue != (current.extra?.keyframes ?? "")
+                                else { return }
+                                model.setCanvasGeneration(
+                                    gen.id,
+                                    ["extra": ["keyframes": newValue]])
+                            }
+                            .disabled(frozen)
+                        } else {
+                            Text(String(localized: "Referenced pictures and clips guide the video"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     Picker(String(localized: "Preference"),
                            selection: $preference) {

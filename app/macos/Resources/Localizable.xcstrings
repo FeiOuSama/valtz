@@ -30860,6 +30860,16 @@
         }
       }
     },
+    "Referenced pictures and clips guide the video" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "参考内容中的图片和视频将作为参考素材"
+          }
+        }
+      }
+    },
     "R" : {
       "localizations" : {
         "zh-Hans" : {
@@ -43560,6 +43570,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "自然饱和度"
+          }
+        }
+      }
+    },
+    "Video Mode" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "生成方式"
           }
         }
       }
