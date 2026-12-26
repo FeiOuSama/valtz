@@ -3180,6 +3180,36 @@
         }
       }
     },
+    "≥%d GB RAM" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "≥%d GB 内存"
+          }
+        }
+      }
+    },
+    "%d steps" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "%d 步"
+          }
+        }
+      }
+    },
+    "Auto · %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "自动 · %@"
+          }
+        }
+      }
+    },
     "A %@-bit copy beside the original: choose which one runs, and which one to keep" : {
       "localizations" : {
         "zh-Hans" : {

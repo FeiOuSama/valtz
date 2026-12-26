@@ -316,6 +316,20 @@ struct CanvasVisibilityTests {
                     limits: fl2vaLimits) == "1k",
               "resolution guidance follows the model's grid and maximum")
 
+        // Auto's chosen model is surfaced exactly as Core resolves it, so a
+        // node's effective engine and cost are visible before running.
+        check(CanvasGenerationIntent.effectiveModel(
+                explicitModel: "", autoPick: "minimax-h3-ref2va",
+                target: "video", hasRefs: true) == "minimax-h3-ref2va"
+                && CanvasGenerationIntent.effectiveModel(
+                    explicitModel: "minimax-h3-fl2va",
+                    autoPick: "minimax-h3-ref2va",
+                    target: "video", hasRefs: true) == "minimax-h3-fl2va"
+                && CanvasGenerationIntent.effectiveModel(
+                    explicitModel: "", autoPick: "minimax-h3-ref2va",
+                    target: "video", hasRefs: false) == "",
+              "Auto resolves to its reference model only when references exist")
+
         let squareSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
             pixelWidth: 1024, pixelHeight: 1024)
         let wideSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(

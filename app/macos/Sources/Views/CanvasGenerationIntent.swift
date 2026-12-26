@@ -84,6 +84,20 @@ struct CanvasGenerationIntent: Equatable {
                                       slots: slots)
     }
 
+    /// The model that will actually run: an explicit choice, or Auto's
+    /// reference pick when the node has references (Core's
+    /// `reference_model_("")`). Empty means Auto picks at run time.
+    static func effectiveModel(
+        explicitModel: String,
+        autoPick: String,
+        target: String,
+        hasRefs: Bool
+    ) -> String {
+        if !explicitModel.isEmpty { return explicitModel }
+        guard target == "video", hasRefs else { return "" }
+        return autoPick
+    }
+
     /// Pre-flight validation mirroring Core's `reads(target, kind)` and
     /// keyframe-count limits (core/src/controller/generate-nodes.cc).
     var issues: [CanvasIntentIssue] {

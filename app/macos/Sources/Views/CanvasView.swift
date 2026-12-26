@@ -3206,6 +3206,42 @@ private struct CanvasGenerationInspector: View {
     /// Keyframes and references are model capabilities, not a toggle:
     /// FL2VA reads its first/last picture, Ref2VA reads the row as
     /// references. Auto with references also picks a reference model.
+    /// The model that will actually run when this node is started.
+    private var effectiveModelID: String {
+        CanvasGenerationIntent.effectiveModel(
+            explicitModel: localModel,
+            autoPick: model.autoPick("edit", .video),
+            target: gen.target,
+            hasRefs: !gen.refs.isEmpty)
+    }
+
+    private var effectiveCatalogModel: CatalogModel? {
+        model.catalog.first { $0.id == effectiveModelID }
+    }
+
+    private var modelMenuTitle: String {
+        if localModel.isEmpty, let m = effectiveCatalogModel {
+            return String(format: String(localized: "Auto · %@"), m.name)
+        }
+        return modelDisplayName
+    }
+
+    private var effectiveCostSummary: String? {
+        guard let m = effectiveCatalogModel else { return nil }
+        var parts: [String] = []
+        if let steps = m.steps?[preference] {
+            parts.append(String(format: String(localized: "%d steps"), steps))
+        }
+        if m.diskGb > 0 {
+            parts.append(String(format: "%.0f GB", m.diskGb))
+        }
+        if m.minRamGb > 0 {
+            parts.append(String(format: String(localized: "≥%d GB RAM"),
+                                m.minRamGb))
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     private var intentIssues: [CanvasIntentIssue] {
         model.canvasGenerationIntent(gen).issues
     }
@@ -3337,6 +3373,20 @@ private struct CanvasGenerationInspector: View {
             .padding(.bottom, 8)
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
+                    if let m = effectiveCatalogModel {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(localModel.isEmpty
+                                 ? String(format: String(
+                                     localized: "Auto · %@"), m.name)
+                                 : m.name)
+                                .font(.caption.weight(.semibold))
+                            if let cost = effectiveCostSummary {
+                                Text(cost)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                     if isImage { functionSection }
                     if isImage || isVideo { aspectSection }
                     if isImage { imageSettingsSection }
@@ -3457,7 +3507,7 @@ private struct CanvasGenerationInspector: View {
                 }
             } label: {
                 HStack(spacing: 4) {
-                    Text(modelDisplayName)
+                    Text(modelMenuTitle)
                         .lineLimit(1)
                         .frame(maxWidth: 110, alignment: .leading)
                     Image(systemName: "chevron.down")
