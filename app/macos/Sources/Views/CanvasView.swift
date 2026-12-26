@@ -3460,34 +3460,30 @@ private struct CanvasGenerationInspector: View {
         VStack(alignment: .leading, spacing: 8) {
             Text(String(localized: "Reference Content"))
                 .font(.headline)
-            HStack(spacing: 10) {
-                if !gen.refs.isEmpty {
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 10) {
-                            ForEach(Array(gen.refs.enumerated()),
-                                    id: \.element) {
-                                index, assetId in
-                                CanvasRefThumb(model: model, assetId: assetId,
-                                               index: index,
-                                               generationID: gen.id,
-                                               frozen: frozen)
-                            }
-                        }
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 10) {
+                    ForEach(Array(gen.refs.enumerated()),
+                            id: \.element) {
+                        index, assetId in
+                        CanvasRefThumb(model: model, assetId: assetId,
+                                       index: index,
+                                       generationID: gen.id,
+                                       frozen: frozen)
                     }
+                    Button {
+                        showRefPicker = true
+                    } label: {
+                        Image(systemName: "plus")
+                            .frame(width: 48, height: 48)
+                            .background(
+                                RoundedRectangle(cornerRadius: 8,
+                                                 style: .continuous)
+                                    .strokeBorder(style: StrokeStyle(
+                                        lineWidth: 1, dash: [4, 3])))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(frozen)
                 }
-                Button {
-                    showRefPicker = true
-                } label: {
-                    Image(systemName: "plus")
-                        .frame(width: 48, height: 48)
-                        .background(
-                            RoundedRectangle(cornerRadius: 8,
-                                             style: .continuous)
-                                .strokeBorder(style: StrokeStyle(
-                                    lineWidth: 1, dash: [4, 3])))
-                }
-                .buttonStyle(.plain)
-                .disabled(frozen)
             }
             if gen.refs.isEmpty {
                 Text(String(localized: "Drag from a node output to this node."))
