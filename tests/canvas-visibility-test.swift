@@ -366,6 +366,22 @@ struct CanvasVisibilityTests {
                 && CanvasGenerationDiff.changedFields(runA, runA).isEmpty,
               "only fields that actually differ are reported")
 
+        // Asset lifecycle is decided by its producers/consumers, and an
+        // unavailable linked asset blocks a run before it starts.
+        let usage = CanvasGraph.assetUsage(for: "b", hosts: hosts)
+        check(usage.producerIDs == ["g1"] && usage.consumerIDs == ["g2"]
+                && !CanvasAssetLifecycle.safeToRemove(usage)
+                && CanvasAssetLifecycle.safeToRemove(
+                    CanvasGraph.assetUsage(for: "c", hosts: hosts)),
+              "an asset with consumers is protected, an unused one can go")
+        let unavailable = CanvasGenerationIntent.resolve(
+            target: "image", promptAssetID: nil,
+            refs: [(id: "broken", kind: "image")])
+        check(unavailable.issues(availability: ["broken": false]).contains {
+                $0.code == "unavailable-reference" && $0.slotIndex == 0
+            },
+          "a broken external reference is flagged before running")
+
         let squareSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
             pixelWidth: 1024, pixelHeight: 1024)
         let wideSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(

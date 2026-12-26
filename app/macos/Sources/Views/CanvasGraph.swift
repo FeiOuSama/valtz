@@ -103,6 +103,20 @@ struct CanvasResultAsset: Equatable, Identifiable {
     let position: Int
 }
 
+/// Who produced an asset and who still consumes it.
+struct CanvasAssetUsage: Equatable {
+    let assetID: String
+    var producerIDs: [String] = []
+    var consumerIDs: [String] = []
+}
+
+enum CanvasAssetLifecycle {
+    /// An asset is safe to remove only when no generation reads it.
+    static func safeToRemove(_ usage: CanvasAssetUsage) -> Bool {
+        usage.consumerIDs.isEmpty
+    }
+}
+
 /// Transient state for a double-click on empty canvas. The screen location
 /// anchors the picker; the world location is used when a node is chosen.
 struct CanvasBlankCanvasInteraction: Equatable {
@@ -161,6 +175,19 @@ enum CanvasGraph {
         }
         walk(assetID)
         return chain
+    }
+
+    static func assetUsage<H: CanvasResultHost>(
+        for assetID: String, hosts: [H]) -> CanvasAssetUsage {
+        CanvasAssetUsage(
+            assetID: assetID,
+            producerIDs: hosts.filter {
+                $0.resultAssets.contains(assetID)
+            }.map(\.id),
+            consumerIDs: hosts.filter {
+                !$0.resultAssets.contains(assetID)
+                    && $0.refs.contains(assetID)
+            }.map(\.id))
     }
 
     static func generationSlots(

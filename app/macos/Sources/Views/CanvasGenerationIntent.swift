@@ -134,8 +134,14 @@ struct CanvasGenerationIntent: Equatable {
     }
 
     /// Pre-flight validation mirroring Core's `reads(target, kind)` and
-    /// keyframe-count limits (core/src/controller/generate-nodes.cc).
+    /// keyframe-count limits, plus asset availability.
     var issues: [CanvasIntentIssue] {
+        issues(availability: [:])
+    }
+
+    /// `availability` maps asset IDs to whether their file is readable
+    /// (linked originals that moved or went missing are false).
+    func issues(availability: [String: Bool]) -> [CanvasIntentIssue] {
         var out: [CanvasIntentIssue] = []
         func accepts(_ kind: String?) -> Bool {
             guard let kind else { return true }
@@ -169,6 +175,10 @@ struct CanvasGenerationIntent: Equatable {
                 out.append(CanvasIntentIssue(slotIndex: slot.index,
                                              code: "unsupported-kind"))
             }
+        }
+        for slot in slots where availability[slot.assetID] == false {
+            out.append(CanvasIntentIssue(slotIndex: slot.index,
+                                         code: "unavailable-reference"))
         }
         return out
     }

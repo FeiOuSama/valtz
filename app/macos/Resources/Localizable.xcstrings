@@ -42670,6 +42670,26 @@
         }
       }
     },
+    "Used by %d generations" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "被 %d 个生成节点使用"
+          }
+        }
+      }
+    },
+    "A linked reference is missing or modified" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "链接的参考素材已丢失或被修改"
+          }
+        }
+      }
+    },
     "Ultra tier" : {
       "localizations" : {
         "zh-Hans" : {

@@ -1494,6 +1494,14 @@ extension AppModel {
         resetCanvasGeneration(nodeId)
     }
 
+    /// Whether an asset's file is actually readable right now: a linked
+    /// original that moved or went missing cannot feed a generation.
+    func canvasAssetAvailability(_ assetID: String) -> Bool {
+        guard let asset = asset(id: assetID) else { return false }
+        if let state = asset.linkState, state != "ok" { return false }
+        return asset.missing == nil && asset.stale == nil
+    }
+
     func canvasRunParams(_ gen: GenerateNodeDTO) -> CanvasRunParams {
         CanvasRunParams(promptAssetID: gen.prompt, model: gen.model,
                         preference: gen.preference,
@@ -3288,7 +3296,11 @@ private struct CanvasGenerationInspector: View {
     }
 
     private var intentIssues: [CanvasIntentIssue] {
-        model.canvasGenerationIntent(gen).issues
+        let availability = Dictionary(uniqueKeysWithValues: gen.refs.map {
+            ($0, model.canvasAssetAvailability($0))
+        })
+        return model.canvasGenerationIntent(gen)
+            .issues(availability: availability)
     }
 
     private var intentIssueMessage: String {
@@ -3298,6 +3310,8 @@ private struct CanvasGenerationInspector: View {
             return String(localized: "Too many keyframe pictures for this model")
         case "keyframe-not-image":
             return String(localized: "Keyframes must be pictures")
+        case "unavailable-reference":
+            return String(localized: "A linked reference is missing or modified")
         default:
             return String(localized: "This reference type is not supported by the model")
         }
@@ -3435,6 +3449,15 @@ private struct CanvasGenerationInspector: View {
                                 Text(String(format:
                                     String(localized: "%d upstream generations"),
                                     upstream))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            if let main = model.canvasGenerationDisplayAsset(gen) {
+                                let usedBy = CanvasGraph.assetUsage(
+                                    for: main, hosts: model.canvasGenerateNodes)
+                                Text(String(format:
+                                    String(localized: "Used by %d generations"),
+                                    usedBy.consumerIDs.count))
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
