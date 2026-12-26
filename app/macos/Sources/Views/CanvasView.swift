@@ -414,7 +414,7 @@ extension AppModel {
         // panel below it (see CanvasView).
         if node.kind == .generation,
            let gen = node.generateNodeId.flatMap({ canvasGenerateNode($0) }),
-           let made = canvasGenerationResultAsset(gen),
+           let made = canvasGenerationDisplayAsset(gen),
            let frame = asset(id: made)?.info?.frame,
            frame.w > 0, frame.h > 0 {
             return CanvasGraph.CanvasNodeAspect.imageNodeSize(
@@ -1351,6 +1351,43 @@ extension AppModel {
         return nil
     }
 
+    /// Every result the node made, main first: its recorded batch, else
+    /// the running job's assets, else just its one result.
+    func canvasGenerationResults(_ gen: GenerateNodeDTO) -> [String] {
+        if let started = gen.started, let assets = started.assets,
+           !assets.isEmpty {
+            let present = assets.filter { asset(id: $0) != nil }
+            if !present.isEmpty { return present }
+        }
+        if let started = gen.started,
+           let task = tasks.first(where: { $0.job == started.job }),
+           let assets = task.assets, !assets.isEmpty {
+            let present = assets.filter { asset(id: $0) != nil }
+            if !present.isEmpty { return present }
+        }
+        return canvasGenerationResultAsset(gen).map { [$0] } ?? []
+    }
+
+    /// The result shown as the node's main display: the picked
+    /// `primary`, else the first result.
+    func canvasGenerationDisplayAsset(_ gen: GenerateNodeDTO) -> String? {
+        let results = canvasGenerationResults(gen)
+        if let primary = gen.primary, results.contains(primary) {
+            return primary
+        }
+        return results.first
+    }
+
+    /// Pick one of a started node's results as its main display and
+    /// reference for downstream nodes.
+    func setCanvasGenerationPrimary(_ nodeId: String, _ assetId: String) {
+        guard let core, let projectId else { return }
+        let r = core.generateNode(project: projectId, "primary",
+                                  ["node": nodeId, "asset": assetId])
+        if r.ok { adoptGenerateNodeReply(r) }
+        else { flash(r.message, level: .error) }
+    }
+
     /// The running job's progress (0-1), or nil when the node is not
     /// running. Drives the card's and panel's progress indicators.
     func canvasGenerationProgress(_ gen: GenerateNodeDTO) -> Double? {
@@ -1409,7 +1446,14 @@ extension AppModel {
 }
 
 extension GenerateNodeDTO: CanvasGenerateGraphNode {
-    var outputAsset: String? { started?.asset }
+    /// The main display: the picked result, else the first made.
+    var outputAsset: String? {
+        if let primary, let assets = started?.assets,
+           assets.contains(primary) {
+            return primary
+        }
+        return started?.asset
+    }
 }
 
 private struct CanvasNodeChoice {
@@ -1555,6 +1599,84 @@ struct CanvasView: View {
         .position(x: x + panelSize.width / 2, y: y + panelSize.height / 2)
     }
 
+    /// The batch's other results, in a strip beside the node at its
+    /// own top edge: tap one to make it the node's main display and
+    /// reference for downstream nodes.
+    private func generationVariantsOverlay(_ viewport: CGSize,
+                                           node: CanvasNode,
+                                           gen: GenerateNodeDTO) -> some View {
+        let results = model.canvasGenerationResults(gen)
+        let stripSize = CGSize(width: 440, height: 132)
+        let origin = model.canvasScreenPoint(forWorld: node.position)
+        let nodeScreenSize = CGSize(
+            width: model.canvasDisplaySize(for: node).width * model.canvasZoom,
+            height: model.canvasDisplaySize(for: node).height * model.canvasZoom)
+        // Beside the node when there is room, else pulled back inside
+        // the viewport: a grown node leaves no room on its right.
+        let x = max(8, min(origin.x + nodeScreenSize.width + 16,
+                           viewport.width - stripSize.width - 8))
+        let y = origin.y
+        let primary = model.canvasGenerationDisplayAsset(gen)
+        return ZStack(alignment: .topLeading) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(String(localized: "Results — tap to make main"))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(results, id: \.self) { assetId in
+                            Button {
+                                model.setCanvasGenerationPrimary(
+                                    gen.id, assetId)
+                            } label: {
+                                ZStack(alignment: .bottomTrailing) {
+                                    CanvasPreviewThumb(
+                                        model: model, assetId: assetId)
+                                        .frame(width: 96, height: 96)
+                                        .clipShape(RoundedRectangle(
+                                            cornerRadius: 8,
+                                            style: .continuous))
+                                    if assetId == primary {
+                                        Text(String(localized: "Main"))
+                                            .font(.caption2.weight(.bold))
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.accentColor,
+                                                        in: Capsule())
+                                            .foregroundStyle(.white)
+                                            .padding(4)
+                                    }
+                                }
+                                .overlay {
+                                    RoundedRectangle(cornerRadius: 8,
+                                                     style: .continuous)
+                                        .strokeBorder(
+                                            assetId == primary
+                                                ? Color.accentColor
+                                                : Color.secondary.opacity(0.3),
+                                            lineWidth: assetId == primary ? 2 : 1)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+            .padding(10)
+            .background(
+                Color(nsColor: .windowBackgroundColor),
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.secondary.opacity(0.25))
+            }
+            .shadow(color: .black.opacity(0.15), radius: 12, y: 4)
+        }
+        .frame(width: stripSize.width, height: stripSize.height)
+        .frame(width: viewport.width, height: viewport.height)
+        .position(x: x + stripSize.width / 2, y: y + stripSize.height / 2)
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             toolbar
@@ -1577,6 +1699,12 @@ struct CanvasView: View {
                         nodePickerOverlay(proxy.size)
                     }
                     if let selected = selectedGenerationNode {
+                        if model.canvasGenerationResults(
+                            selected.gen).count > 1 {
+                            generationVariantsOverlay(
+                                proxy.size, node: selected.node,
+                                gen: selected.gen)
+                        }
                         generationPanelOverlay(proxy.size, node: selected.node,
                                                gen: selected.gen)
                     }
@@ -2141,7 +2269,7 @@ private struct CanvasGenerationNode: View {
 
     var body: some View {
         ZStack {
-            if let made = model.canvasGenerationResultAsset(gen) {
+            if let made = model.canvasGenerationDisplayAsset(gen) {
                 CanvasPreviewThumb(model: model, assetId: made)
             } else {
                 defaultPoster

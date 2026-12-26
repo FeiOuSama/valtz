@@ -815,6 +815,9 @@ struct GenerateNodeDTO: Decodable, Sendable, Hashable {
     struct Started: Decodable, Sendable, Hashable {
         var job: String
         var asset: String?
+        /// Every result the run made, `asset` first -- a batch's
+        /// companions ride along. Older nodes carry only `asset`.
+        var assets: [String]?
         var seed: Int64
         var seedGiven: Bool?
         var model: String?
@@ -844,6 +847,9 @@ struct GenerateNodeDTO: Decodable, Sendable, Hashable {
     /// -1: random.
     var seed: Int64
     var started: Started?
+    /// The result picked as the node's main display among `started.assets`;
+    /// unset: the first result (`started.asset`).
+    var primary: String?
     /// Recorded as it was asked -- the editor's Start, the agent's -- not
     /// set up here: Duplicate makes it again.
     var recorded: Bool?

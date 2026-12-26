@@ -11097,6 +11097,64 @@ TEST(composition, a_generate_node_is_set_up_linked_and_started)
   CHECK(nodes->size() == 1);
 }
 
+TEST(composition, a_batch_start_records_every_result_and_primary_picks_one)
+{
+  auto root = test::temp_dir("gen-batch-primary");
+  const fs::path models = root / "models";
+  fake_pipeline(models / "black-forest-labs" / "flux-3-image-klein",
+                "Flux3Pipeline", "Flux3Transformer2DModel");
+  ControllerConfig cfg;
+  cfg.support_root = root / "support";
+  cfg.model_roots = {models};
+  cfg.with_engine = false;
+  cfg.extensions = false;
+  HeldEngine* engine = nullptr;
+  cfg.engine_factory = [&engine] {
+    auto e = std::make_unique<HeldEngine>();
+    engine = e.get();
+    return std::unique_ptr<engine::Engine>(std::move(e));
+  };
+  auto made = Controller::create(cfg);
+  REQUIRE_OK(made);
+  REQUIRE(engine != nullptr);
+  Controller& ctl = **made;
+  auto pid = ctl.create_project(root / "G.valtz", "gen");
+  REQUIRE_OK(pid);
+  REQUIRE(write_png(root / "red.png", 16, 16, {0xff, 0, 0, 0xff}));
+  auto red = import_and_wait(ctl, *pid, root / "red.png");
+  REQUIRE(red);
+  auto words = ctl.capture_prompt(*pid, "a batch of cats", {}, {},
+                                  std::nullopt, "");
+  REQUIRE_OK(words);
+  auto op = [&](Json req) { return ctl.generate_node_op(*pid, req); };
+  auto added = op({{"action", "add"}, {"target", "image"},
+                   {"assets", {words->str()}}});
+  REQUIRE_OK(added);
+  const std::string id = (*added)["node"]["id"].get<std::string>();
+  REQUIRE_OK(op({{"action", "set"}, {"node", id},
+                 {"settings", {{"model", "flux3-klein"},
+                               {"extra", {{"batch", 3}}}}}}));
+  auto started = op({{"action", "start"}, {"node", id}});
+  REQUIRE_OK(started);
+  const Json assets = (*started)["node"]["started"]["assets"];
+  REQUIRE(assets.is_array());
+  CHECK(assets.size() == 3);
+  CHECK(assets[0] == (*started)["node"]["started"]["asset"]);
+  // The second result becomes the main display; a row asset is not one.
+  REQUIRE_OK(op({{"action", "primary"}, {"node", id},
+                 {"asset", assets[1].get<std::string>()}}));
+  CHECK(!op({{"action", "primary"}, {"node", id},
+             {"asset", red->str()}}).ok());
+  auto nodes = ctl.generate_nodes(*pid);
+  REQUIRE_OK(nodes);
+  for (const auto& n : *nodes) {
+    if (jget<std::string>(n, "id", "") == id) {
+      CHECK(jget<std::string>(n, "primary", "") ==
+            assets[1].get<std::string>());
+    }
+  }
+}
+
 TEST(composition, a_prompt_can_be_shared_by_generation_nodes)
 {
   auto root = test::temp_dir("gen-node-shared-prompt");

@@ -109,6 +109,11 @@ Controller::generate_nodes(ProjectId pid)
         pa && !p->asset(*pa).ok()) {
       n.erase("prompt");
     }
+    // The picked main result, when its asset is gone: back to the first.
+    if (auto pa = AssetId::parse(jget<std::string>(n, "primary", ""));
+        pa && !p->asset(*pa).ok()) {
+      n.erase("primary");
+    }
     Json refs = Json::array();
     for (const auto& r : jget(n, "refs", Json::array())) {
       const auto id = AssetId::parse(r.is_string() ? r.get<std::string>()
@@ -475,6 +480,14 @@ Controller::generate_node_op(ProjectId pid, const Json& req)
                    {"seed_given", seed_given}, {"at", now_ms()}};
         if (rec && !rec->asset.is_nil()) {
           st["asset"] = rec->asset.str();
+          // Every picture the run makes, main first: a batch's
+          // companions ride along, so the board can show and pick
+          // among them instead of only the first.
+          Json all = Json::array({rec->asset.str()});
+          for (const auto& c : rec->companions) {
+            all.push_back(c.second.str());
+          }
+          st["assets"] = std::move(all);
           if (auto a = p->asset(rec->asset); a.ok() && !a->recipe.is_nil()) {
             if (auto rr = p->recipe(a->recipe); rr.ok()) {
               st["model"] = rr->model;
@@ -497,7 +510,7 @@ Controller::generate_node_op(ProjectId pid, const Json& req)
       {"add", "gennode.add"},         {"link", "gennode.link"},
       {"unlink", "gennode.unlink"},   {"order", "gennode.order"},
       {"set", "gennode.set"},         {"duplicate", "gennode.duplicate"},
-      {"remove", "gennode.remove"}};
+      {"remove", "gennode.remove"},   {"primary", "gennode.primary"}};
   const auto kind = commands.find(action);
   if (kind == commands.end()) {
     return make_error(Code::InvalidArgument,
@@ -642,6 +655,24 @@ Controller::generate_node_op(ProjectId pid, const Json& req)
       }
     }
     nodes = std::move(kept);
+  } else if (action == "primary") {
+    // The main display among what this node made: a started node, so
+    // not `unfrozen` -- its result, not its setup, is being chosen.
+    VALTZ_ASSIGN(Json* n, find());
+    VALTZ_ASSIGN(project::Asset a, asset_arg(jget(req, "asset", Json())));
+    const Json st = jget(*n, "started", Json::object());
+    bool among = jget<std::string>(st, "asset", "") == a.id.str();
+    for (const auto& r : jget(st, "assets", Json::array())) {
+      if (r.is_string() && r.get<std::string>() == a.id.str()) {
+        among = true;
+      }
+    }
+    if (!among) {
+      return make_error(Code::InvalidArgument, std::format(
+          "\"{}\" is not one of its results", a.name));
+    }
+    (*n)["primary"] = a.id.str();
+    out = *n;
   } else {
     VALTZ_ASSIGN(Json* n, find());
     VALTZ_TRY(unfrozen(*n));
@@ -790,7 +821,12 @@ Controller::record_generation_(ProjectId pid, JobId job, Json node)
   if (!n.contains("refs")) {
     n["refs"] = Json::array();
   }
+  Json all = Json::array({rec->asset.str()});
+  for (const auto& c : rec->companions) {
+    all.push_back(c.second.str());
+  }
   n["started"] = {{"job", job.str()}, {"asset", rec->asset.str()},
+                  {"assets", std::move(all)},
                   {"seed", jget<std::int64_t>(r->params, "seed", asked)},
                   {"seed_given", asked >= 0}, {"model", r->model},
                   {"at", now_ms()}};
