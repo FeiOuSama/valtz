@@ -1748,6 +1748,15 @@ struct CanvasView: View {
         }
     }
 
+    /// Only cards near the viewport are rendered; panning far away over a
+    /// large board does not pay for offscreen card views.
+    private func onScreenNodes(_ viewport: CGSize) -> [CanvasNode] {
+        let keep = CanvasGeometry.cardsInViewport(
+            visibleNodes.map { (id: $0.id, rect: model.nodeScreenRect($0)) },
+            viewport: CGRect(origin: .zero, size: viewport))
+        return visibleNodes.filter { keep.contains($0.id) }
+    }
+
     private var nodePickerPresentation: Binding<Bool> {
         Binding(
             get: { blankCanvasInteraction.nodePickerScreenLocation != nil },
@@ -2070,7 +2079,7 @@ struct CanvasView: View {
                 ZStack(alignment: .topLeading) {
                     background(proxy.size)
                     edgesLayer(proxy.size)
-                    ForEach(visibleNodes) { node in
+                    ForEach(onScreenNodes(proxy.size)) { node in
                         CanvasNodeView(model: model, node: node)
                             .scaleEffect(model.canvasZoom, anchor: .topLeading)
                             .offset(x: model.canvasScreenPoint(
@@ -2344,7 +2353,7 @@ struct CanvasView: View {
             }
             .overlay {
                 Canvas { context, _ in
-                var spacing = 24 * model.canvasZoom
+                    var spacing = 24 * model.canvasZoom
                 while spacing < 12 { spacing *= 2 }
                 while spacing > 48 { spacing /= 2 }
                     let ox = model.canvasOffset.x.truncatingRemainder(
@@ -2352,16 +2361,18 @@ struct CanvasView: View {
                     let oy = model.canvasOffset.y.truncatingRemainder(
                         dividingBy: spacing)
                     var x = ox
+                    var dots = Path()
                     while x < size.width {
                         var y = oy
                         while y < size.height {
-                            context.fill(Circle().path(in: CGRect(
-                                x: x, y: y, width: 1.5, height: 1.5)),
-                                         with: .color(.secondary.opacity(0.25)))
+                            dots.addRect(CGRect(x: x, y: y,
+                                                width: 1.5, height: 1.5))
                             y += spacing
                         }
                         x += spacing
                     }
+                    context.fill(dots,
+                                 with: .color(.secondary.opacity(0.25)))
                 }
                 .allowsHitTesting(false)
             }
@@ -2398,11 +2409,15 @@ struct CanvasView: View {
 
     private func edgesLayer(_ size: CGSize) -> some View {
         Canvas { context, _ in
+            let viewport = CGRect(origin: .zero, size: size)
             for edge in model.canvasVisibleEdges {
                 guard let from = model.canvasVisibleNode(id: edge.from),
                       let to = model.canvasVisibleNode(id: edge.to) else { continue }
                 let a = nodeRect(from)
                 let b = nodeRect(to)
+                guard CanvasGeometry.edgeVisible(from: a, to: b,
+                                                 viewport: viewport)
+                else { continue }
                 let start = CGPoint(x: a.maxX, y: a.midY)
                 let end = CGPoint(x: b.minX, y: b.midY)
                 var path = Path()

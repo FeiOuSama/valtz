@@ -76,6 +76,29 @@ enum CanvasGeometry {
         return Set(rects.filter { $0.rect.intersects(marquee) }.map(\.id))
     }
 
+    /// Cards whose screen rect intersects a padded viewport.
+    static func cardsInViewport(
+        _ rects: [(id: String, rect: CGRect)],
+        viewport: CGRect,
+        padding: CGFloat = 200
+    ) -> Set<String> {
+        let padded = viewport.insetBy(dx: -padding, dy: -padding)
+        return Set(rects.filter { $0.rect.intersects(padded) }.map(\.id))
+    }
+
+    /// Whether a curved edge between two card rects can reach the padded
+    /// viewport: when both ends lie past the same side, it cannot.
+    static func edgeVisible(from: CGRect, to: CGRect,
+                            viewport: CGRect,
+                            padding: CGFloat = 200) -> Bool {
+        let padded = viewport.insetBy(dx: -padding, dy: -padding)
+        if from.maxX < padded.minX && to.maxX < padded.minX { return false }
+        if from.minX > padded.maxX && to.minX > padded.maxX { return false }
+        if from.maxY < padded.minY && to.maxY < padded.minY { return false }
+        if from.minY > padded.maxY && to.minY > padded.maxY { return false }
+        return true
+    }
+
     /// Align selected card origins along one axis, leaving the other
     /// coordinate untouched.
     static func alignPositions(_ positions: [CGPoint],

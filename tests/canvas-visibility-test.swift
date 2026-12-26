@@ -265,6 +265,17 @@ struct CanvasVisibilityTests {
                     sourceAssetKind: nil).isEmpty,
               "operations carry their target, title and symbol together")
 
+        // Viewport culling skips cards and edges well outside the visible area
+        // without changing what is drawn on screen.
+        let viewport = CGRect(x: 0, y: 0, width: 800, height: 600)
+        let culled = CanvasGeometry.cardsInViewport([
+            (id: "near", rect: CGRect(x: 100, y: 100, width: 200, height: 150)),
+            (id: "edge", rect: CGRect(x: -120, y: 100, width: 100, height: 50)),
+            (id: "far", rect: CGRect(x: 5000, y: 5000, width: 200, height: 150)),
+        ], viewport: viewport, padding: 100)
+        check(culled == ["near", "edge"],
+              "cards intersecting the padded viewport are kept, far ones culled")
+
         let squareSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
             pixelWidth: 1024, pixelHeight: 1024)
         let wideSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
