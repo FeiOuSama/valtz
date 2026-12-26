@@ -190,10 +190,14 @@ extension AppModel {
 
     /// The generation kinds a new downstream card can be made as,
     /// derived from the source asset's kind (picture, clip or sound).
-    func canvasNewGenerationTargets(from sourceID: String) -> [String] {
+    func canvasNewGenerationOperations(from sourceID: String) -> [CanvasOperation] {
         let kind = canvasAssetId(forNode: sourceID)
             .flatMap { asset(id: $0)?.kind }
-        return CanvasGraph.newGenerationTargets(sourceAssetKind: kind)
+        return CanvasGraph.newGenerationOperations(sourceAssetKind: kind)
+    }
+
+    func canvasNewGenerationTargets(from sourceID: String) -> [String] {
+        canvasNewGenerationOperations(from: sourceID).map(\.target)
     }
 
     /// Grow a new generation downstream of the pulled pin and link it
@@ -1819,13 +1823,14 @@ struct CanvasView: View {
                     model.canvasConnectionCandidates(from: drop.from)
                         .contains($0.id)
                 }
-                let newTargets = model.canvasNewGenerationTargets(from: drop.from)
-                let showEmpty = candidates.isEmpty && newTargets.isEmpty
+                let operations = model.canvasNewGenerationOperations(
+                    from: drop.from)
+                let showEmpty = candidates.isEmpty && operations.isEmpty
                 let listSize = CGSize(
                     width: 260,
                     height: min(380, max(
                         96, 36 + candidates.count * 44
-                            + newTargets.count * 44
+                            + operations.count * 44
                             + (showEmpty ? 36 : 0) + 12)))
                 let origin = CanvasGeometry.connectionListOrigin(
                     anchorPin: drop.at,
@@ -1882,20 +1887,22 @@ struct CanvasView: View {
                                 .foregroundStyle(.secondary)
                                 .padding(12)
                         }
-                        ForEach(newTargets, id: \.self) { target in
+                        ForEach(operations, id: \.id) { operation in
                             Divider()
                             Button {
                                 model.canvasConnectToNewGeneration(
                                     from: drop.from, atScreen: drop.at,
-                                    target: target)
+                                    target: operation.target)
                             } label: {
                                 HStack(spacing: 10) {
-                                    Image(systemName: newGenerationSymbol(target))
+                                    Image(systemName: operation.symbol)
                                         .foregroundStyle(.secondary)
                                     VStack(alignment: .leading, spacing: 1) {
-                                        Text(newGenerationTitle(target))
+                                        Text(String(localized:
+                                            LocalizedStringResource(
+                                                stringLiteral: operation.titleKey)))
                                         Text(String(localized: "Generation")
-                                             + " · \(target)")
+                                             + " · \(operation.target)")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                     }
@@ -1932,23 +1939,6 @@ struct CanvasView: View {
         case .prompt: return "text.quote"
         case .generation: return "sparkles"
         case .group: return "rectangle.3.group"
-        }
-    }
-
-    private func newGenerationTitle(_ target: String) -> String {
-        switch target {
-        case "image": return String(localized: "New Picture Generation")
-        case "video": return String(localized: "New Clip Generation")
-        case "audio": return String(localized: "New Sound Generation")
-        default:      return String(localized: "New generation node")
-        }
-    }
-
-    private func newGenerationSymbol(_ target: String) -> String {
-        switch target {
-        case "video": return "film"
-        case "audio": return "waveform"
-        default:      return "plus.circle"
         }
     }
 

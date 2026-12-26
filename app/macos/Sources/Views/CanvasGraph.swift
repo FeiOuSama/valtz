@@ -66,6 +66,26 @@ struct CanvasGenerationSlots: Equatable {
     let keyframeRole: String?
 }
 
+/// One generation action a pin can create downstream of a source card.
+/// Target, display title and symbol live together so adding a modality
+/// does not require editing view-side string switches.
+struct CanvasOperation: Equatable {
+    let id: String
+    let titleKey: String
+    let symbol: String
+    let target: String
+
+    static let image = CanvasOperation(
+        id: "image", titleKey: "New Picture Generation",
+        symbol: "plus.circle", target: "image")
+    static let video = CanvasOperation(
+        id: "video", titleKey: "New Clip Generation",
+        symbol: "film", target: "video")
+    static let audio = CanvasOperation(
+        id: "audio", titleKey: "New Sound Generation",
+        symbol: "waveform", target: "audio")
+}
+
 /// Transient state for a double-click on empty canvas. The screen location
 /// anchors the picker; the world location is used when a node is chosen.
 struct CanvasBlankCanvasInteraction: Equatable {
@@ -319,18 +339,24 @@ enum CanvasNodeAspect {
         return out
     }
 
-    /// The generation kinds a pin can grow downstream of `sourceAssetKind`,
-    /// in the order offered. Core's `reads(target, kind)` takes a picture
-    /// for image and video, a clip for video and audio, a sound for audio
-    /// and video; words seed image or video.
-    static func newGenerationTargets(sourceAssetKind: String?) -> [String] {
+    /// The generation operations a pin can create downstream of a source
+    /// asset, in order. Core's `reads(target, kind)` takes a picture for
+    /// image and video, a clip for video and audio, a sound for audio and
+    /// video; words seed image or video.
+    static func newGenerationOperations(
+        sourceAssetKind: String?) -> [CanvasOperation] {
         switch sourceAssetKind {
-        case "image": return ["image", "video"]
-        case "video": return ["video", "audio"]
-        case "audio": return ["audio", "video"]
-        case "text":  return ["image", "video"]
+        case "image": return [.image, .video]
+        case "video": return [.video, .audio]
+        case "audio": return [.audio, .video]
+        case "text":  return [.image, .video]
         default:      return []
         }
+    }
+
+    static func newGenerationTargets(sourceAssetKind: String?) -> [String] {
+        newGenerationOperations(sourceAssetKind: sourceAssetKind)
+            .map(\.target)
     }
 
     /// The primary generation a pin dropped on empty canvas grows

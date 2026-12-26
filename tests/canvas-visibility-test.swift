@@ -255,6 +255,16 @@ struct CanvasVisibilityTests {
                                          isPrompt: true) == "prompt",
           "generation mode determines how each input slot is read")
 
+        // New downstream generation choices are structured operations, not
+        // raw target strings with view-side switches for their labels.
+        let ops = CanvasGraph.newGenerationOperations(sourceAssetKind: "image")
+        check(ops.map(\.id) == ["image", "video"]
+                && ops.first?.titleKey == "New Picture Generation"
+                && ops.last?.symbol == "film"
+                && CanvasGraph.newGenerationOperations(
+                    sourceAssetKind: nil).isEmpty,
+              "operations carry their target, title and symbol together")
+
         let squareSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
             pixelWidth: 1024, pixelHeight: 1024)
         let wideSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
