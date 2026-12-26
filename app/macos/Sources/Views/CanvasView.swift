@@ -1671,32 +1671,22 @@ extension AppModel {
     }
 
     func canvasRole(assetId: String, in gen: GenerateNodeDTO) -> String? {
-        if gen.prompt == assetId { return "prompt" }
-        guard let index = gen.refs.firstIndex(of: assetId) else { return nil }
-        switch gen.target {
-        case "image":
-            return index == 0 ? "base" : "reference"
-        case "video":
-            let model = catalog.first { $0.id == gen.model }
-            if model?.capabilities.contains("reference-to-video") == true {
-                return "reference"
-            }
-            if gen.extra?.keyframes == "last" && index == 0 {
-                return "last"
-            }
-            if index == 0 { return "first" }
-            if index == 1 { return "last" }
-            return "reference"
-        case "audio":
-            if index == 0,
-               let kind = asset(id: assetId)?.kind,
-               kind == "audio" || kind == "video" {
-                return "voice"
-            }
-            return "reference"
-        default:
-            return "reference"
+        let isPrompt = gen.prompt == assetId
+        guard isPrompt || gen.refs.contains(assetId),
+              let index = gen.refs.firstIndex(of: assetId) else { return nil }
+        let caps = catalog.first { $0.id == gen.model }?.capabilities ?? []
+        let slots = CanvasGraph.generationSlots(
+            target: gen.target, modelCapabilities: caps,
+            keyframes: gen.extra?.keyframes)
+        var role = CanvasGraph.referenceSlot(at: index, slots: slots,
+                                             isPrompt: isPrompt)
+        // Only a sound or clip can be the soundtrack's voice reference.
+        if role == "voice",
+           let kind = asset(id: assetId)?.kind,
+           kind != "audio" && kind != "video" {
+            role = "reference"
         }
+        return role
     }
 
     func canvasDerivedEdges() -> [CanvasEdge] {
@@ -3209,11 +3199,11 @@ private struct CanvasGenerationInspector: View {
         if localModel.isEmpty {
             return gen.refs.isEmpty ? "keyframes" : "reference"
         }
-        if model.catalog.first(where: { $0.id == localModel })?
-            .capabilities.contains("reference-to-video") == true {
-            return "reference"
-        }
-        return "keyframes"
+        let caps = model.catalog.first { $0.id == localModel }?.capabilities ?? []
+        let slots = CanvasGraph.generationSlots(
+            target: gen.target, modelCapabilities: caps,
+            keyframes: keyframes)
+        return slots.mode == .referenceToVideo ? "reference" : "keyframes"
     }
 
     private func selectVideoMode(_ mode: String) {

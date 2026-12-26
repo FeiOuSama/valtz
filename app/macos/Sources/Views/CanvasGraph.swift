@@ -49,6 +49,23 @@ struct CanvasConnectNode: Equatable {
     let assetID: String?
 }
 
+/// How a generation reads its inputs. A clip may open/end on keyframe
+/// pictures or draw on arbitrary reference media; that choice lives in
+/// the model's capabilities, and is surfaced here as an explicit value.
+enum CanvasGenerationMode: String, Equatable {
+    case textOnly
+    case keyframes
+    case referenceToVideo
+}
+
+struct CanvasGenerationSlots: Equatable {
+    let target: String
+    let mode: CanvasGenerationMode
+    /// For keyframe clips: whether the first picture is the opening or
+    /// the closing frame.
+    let keyframeRole: String?
+}
+
 /// Transient state for a double-click on empty canvas. The screen location
 /// anchors the picker; the world location is used when a node is chosen.
 struct CanvasBlankCanvasInteraction: Equatable {
@@ -74,6 +91,50 @@ struct CanvasBlankCanvasInteraction: Equatable {
 }
 
 enum CanvasGraph {
+    static func generationSlots(
+        target: String,
+        modelCapabilities: [String] = [],
+        keyframes: String? = nil
+    ) -> CanvasGenerationSlots {
+        guard target == "video" else {
+            return CanvasGenerationSlots(target: target, mode: .textOnly,
+                                         keyframeRole: nil)
+        }
+        if modelCapabilities.contains("reference-to-video") {
+            return CanvasGenerationSlots(target: target,
+                                         mode: .referenceToVideo,
+                                         keyframeRole: nil)
+        }
+        return CanvasGenerationSlots(
+            target: target, mode: .keyframes,
+            keyframeRole: keyframes == "last" ? "last" : "first")
+    }
+
+    /// The role of an input at `index` in a generation's row.
+    static func referenceSlot(at index: Int,
+                              slots: CanvasGenerationSlots,
+                              isPrompt: Bool = false) -> String {
+        if isPrompt { return "prompt" }
+        switch slots.target {
+        case "image":
+            return index == 0 ? "base" : "reference"
+        case "video":
+            if slots.mode == .referenceToVideo { return "reference" }
+            if keyframesRole(slots) == "last" && index == 0 { return "last" }
+            if index == 0 { return "first" }
+            if index == 1 { return "last" }
+            return "reference"
+        case "audio":
+            return index == 0 ? "voice" : "reference"
+        default:
+            return "reference"
+        }
+    }
+
+    private static func keyframesRole(_ slots: CanvasGenerationSlots) -> String? {
+        slots.mode == .keyframes ? (slots.keyframeRole ?? "first") : nil
+    }
+
     /// One ordered edge list for the board. Core's data-flow edges take
     /// precedence over manual annotations between the same two cards, so
     /// a connection is never drawn twice with contradictory meanings.

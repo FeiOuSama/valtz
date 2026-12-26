@@ -237,6 +237,24 @@ struct CanvasVisibilityTests {
         check(aligned == [CGPoint(x: 10, y: 20), CGPoint(x: 10, y: 80)],
               "left alignment shares the smallest x while keeping y")
 
+        // Generation mode and input slots are explicit values derived from the
+    // model's capabilities, not scattered string checks in the view.
+    let refSlots = CanvasGraph.generationSlots(
+        target: "video", modelCapabilities: ["reference-to-video"])
+    let keySlots = CanvasGraph.generationSlots(
+        target: "video", modelCapabilities: ["image-to-video"],
+        keyframes: "last")
+    check(refSlots.mode == .referenceToVideo
+            && keySlots.mode == .keyframes
+            && keySlots.keyframeRole == "last"
+            && CanvasGraph.referenceSlot(at: 0, slots: keySlots,
+                                         isPrompt: false) == "last"
+            && CanvasGraph.referenceSlot(at: 0, slots: refSlots,
+                                         isPrompt: false) == "reference"
+            && CanvasGraph.referenceSlot(at: 0, slots: keySlots,
+                                         isPrompt: true) == "prompt",
+          "generation mode determines how each input slot is read")
+
         let squareSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
             pixelWidth: 1024, pixelHeight: 1024)
         let wideSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
