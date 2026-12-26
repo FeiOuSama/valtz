@@ -2256,7 +2256,7 @@ private struct CanvasGenerationInspector: View {
     @State private var batchCount = 1
     @State private var countText = ""
     @State private var showRefPicker = false
-    @State private var showSettings = false
+    @State private var showSettingsPopover = false
 
     private var isImage: Bool { gen.target == "image" }
     private var isVideo: Bool { gen.target == "video" }
@@ -2563,7 +2563,6 @@ private struct CanvasGenerationInspector: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            settingsDisclosure
             referencesSection
             promptField
                 .disabled(frozen)
@@ -2622,73 +2621,73 @@ private struct CanvasGenerationInspector: View {
         .frame(height: 140)
     }
 
-    private var settingsDisclosure: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Button {
-                showSettings.toggle()
-            } label: {
-                Label(showSettings
-                    ? String(localized: "Collapse settings")
-                    : String(localized: "Expand settings"),
-                      systemImage: "slider.horizontal.3")
-                    .font(.callout.weight(.medium))
-                    .frame(maxWidth: .infinity, alignment: .leading)
+    /// Settings as their own floating panel, opened from the bottom
+    /// bar's summary pill: room to show every section in full instead
+    /// of squeezing a capped strip into the prompt panel.
+    private var settingsPopover: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Label(String(localized: "Settings"),
+                      systemImage: "sliders.horizontal.3")
+                    .font(.headline)
+                Spacer()
+                Button(String(localized: "Done")) {
+                    showSettingsPopover = false
+                }
             }
-            .buttonStyle(.plain)
-            if showSettings {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
-                        if isImage { functionSection }
-                        if isImage || isVideo { aspectSection }
-                        if isImage { imageSettingsSection }
-                        if gen.target == "video" {
-                            TextField(String(localized: "Seconds"),
-                                      text: $secondsText,
-                                      onCommit: commitSeconds)
-                                .textFieldStyle(.roundedBorder)
-                                .disabled(frozen)
-                            Picker(String(localized: "Keyframe"),
-                                   selection: $keyframes) {
-                                Text(String(localized: "First")).tag("")
-                                Text(String(localized: "Last only")).tag("last")
-                            }
-                            .onChange(of: keyframes) { _, newValue in
-                                guard let current = model.canvasGenerateNode(gen.id),
-                                      newValue != (current.extra?.keyframes ?? "") else {
-                                    return
-                                }
-                                model.setCanvasGeneration(
-                                    gen.id, ["extra": ["keyframes": newValue]])
-                            }
-                            .disabled(frozen)
-                        }
-                        Picker(String(localized: "Preference"),
-                               selection: $preference) {
-                            Text(String(localized: "Speed")).tag("speed")
-                            Text(String(localized: "Balanced")).tag("balanced")
-                            Text(String(localized: "Quality")).tag("quality")
-                        }
-                        .pickerStyle(.segmented)
-                        .onChange(of: preference) { _, newValue in
-                            guard let current = model.canvasGenerateNode(gen.id),
-                                  newValue != current.preference else { return }
-                            model.setCanvasGeneration(
-                                gen.id, ["preference": newValue])
-                        }
-                        .disabled(frozen)
-                        TextField(String(localized: "Seed"), text: $seedText,
-                                  onCommit: commitSeed)
+            .padding(.horizontal, 14)
+            .padding(.top, 12)
+            .padding(.bottom, 8)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    if isImage { functionSection }
+                    if isImage || isVideo { aspectSection }
+                    if isImage { imageSettingsSection }
+                    if gen.target == "video" {
+                        TextField(String(localized: "Seconds"),
+                                  text: $secondsText,
+                                  onCommit: commitSeconds)
                             .textFieldStyle(.roundedBorder)
                             .disabled(frozen)
+                        Picker(String(localized: "Keyframe"),
+                               selection: $keyframes) {
+                            Text(String(localized: "First")).tag("")
+                            Text(String(localized: "Last only")).tag("last")
+                        }
+                        .onChange(of: keyframes) { _, newValue in
+                            guard let current = model.canvasGenerateNode(gen.id),
+                                  newValue != (current.extra?.keyframes ?? "") else {
+                                return
+                            }
+                            model.setCanvasGeneration(
+                                gen.id, ["extra": ["keyframes": newValue]])
+                        }
+                        .disabled(frozen)
                     }
-                    .padding(10)
+                    Picker(String(localized: "Preference"),
+                           selection: $preference) {
+                        Text(String(localized: "Speed")).tag("speed")
+                        Text(String(localized: "Balanced")).tag("balanced")
+                        Text(String(localized: "Quality")).tag("quality")
+                    }
+                    .pickerStyle(.segmented)
+                    .onChange(of: preference) { _, newValue in
+                        guard let current = model.canvasGenerateNode(gen.id),
+                              newValue != current.preference else { return }
+                        model.setCanvasGeneration(
+                            gen.id, ["preference": newValue])
+                    }
+                    .disabled(frozen)
+                    TextField(String(localized: "Seed"), text: $seedText,
+                              onCommit: commitSeed)
+                        .textFieldStyle(.roundedBorder)
+                        .disabled(frozen)
                 }
-                .frame(maxHeight: 220)
-                .background(Color.secondary.opacity(0.06),
-                            in: RoundedRectangle(cornerRadius: 10,
-                                                style: .continuous))
+                .padding(14)
             }
         }
+        .frame(width: 420)
+        .frame(maxHeight: 560)
     }
 
     private var settingsSummary: String {
@@ -2710,7 +2709,7 @@ private struct CanvasGenerationInspector: View {
     private var bottomBar: some View {
         HStack(spacing: 6) {
             Button {
-                showSettings.toggle()
+                showSettingsPopover = true
             } label: {
                 Image(systemName: "arrow.up.left.and.down.right")
                     .font(.callout)
@@ -2754,7 +2753,7 @@ private struct CanvasGenerationInspector: View {
             .disabled(frozen)
             Spacer()
             Button {
-                showSettings.toggle()
+                showSettingsPopover = true
             } label: {
                 Label(settingsSummary,
                       systemImage: "sliders.horizontal.3")
@@ -2763,6 +2762,12 @@ private struct CanvasGenerationInspector: View {
                     .frame(maxWidth: 120, alignment: .leading)
             }
             .buttonStyle(.bordered)
+            // Above the anchor: the prompt panel sits below its node,
+            // so a downward popover would leave the viewport.
+            .popover(isPresented: $showSettingsPopover,
+                     arrowEdge: .top) {
+                settingsPopover
+            }
             if let progress = model.canvasGenerationProgress(gen) {
                 HStack(spacing: 6) {
                     ProgressView()
