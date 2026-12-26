@@ -53,6 +53,13 @@ struct CanvasConnectionDraft: Hashable {
     var current: CGPoint
 }
 
+/// A pin released on the canvas: the connectable-node list appears
+/// at `at` and waits for a pick instead of connecting on sight.
+struct CanvasConnectionDrop: Hashable {
+    let from: String
+    let at: CGPoint
+}
+
 // MARK: - AppModel canvas state
 
 extension AppModel {
@@ -73,6 +80,7 @@ extension AppModel {
         canvasSelected = []
         canvasInspectorOpen = false
         canvasConnecting = nil
+        canvasConnectionDrop = nil
         canvasLoadedProject = nil
         canvasSuspended = false
     }
@@ -90,6 +98,7 @@ extension AppModel {
         // saved view, while a different project still gets a full reset.
         canvasSuspended = true
         canvasConnecting = nil
+        canvasConnectionDrop = nil
         canvasInspectorOpen = false
     }
 
@@ -100,6 +109,7 @@ extension AppModel {
     }
 
     func beginCanvasConnection(from node: CanvasNode, at point: CGPoint? = nil) {
+        canvasConnectionDrop = nil
         canvasConnecting = CanvasConnectionDraft(
             from: node.id,
             current: point ?? CanvasGeometry.connectionStart(
@@ -107,7 +117,46 @@ extension AppModel {
                 size: canvasDisplaySize(for: node),
                 zoom: canvasZoom,
                 offset: canvasOffset))
-        flash(String(localized: "Click another node to connect"))
+        // The candidates are highlighted while dragging; the list
+        // itself waits for the release, at the drop point.
+        let count = canvasConnectionCandidates.count
+        flash(count > 0
+              ? String(format: String(localized: "%d connectable nodes highlighted"),
+                       count)
+              : String(localized: "No connectable nodes"),
+              level: count > 0 ? .info : .warning)
+    }
+
+    /// The nodes a pin pulled from the connection in flight can actually
+    /// take. Empty when no connection is in flight.
+    var canvasConnectionCandidates: Set<String> {
+        guard let draft = canvasConnecting else { return [] }
+        return canvasConnectionCandidates(from: draft.from)
+    }
+
+    /// The nodes a pin pulled from `sourceID` can actually take.
+    /// Hidden generation cards count too: the list names them and
+    /// picking one brings it back.
+    func canvasConnectionCandidates(from sourceID: String) -> Set<String> {
+        let sourceAssetID = canvasAssetId(forNode: sourceID)
+        let sourceIsText = sourceAssetID.flatMap { asset(id: $0)?.kind } == "text"
+        return CanvasGraph.connectableTargets(
+            from: sourceID, sourceAssetID: sourceAssetID,
+            sourceIsText: sourceIsText,
+            nodes: canvasNodes.map {
+                CanvasConnectNode(id: $0.id, kind: $0.kind.rawValue,
+                                  assetID: $0.assetId)
+            },
+            generations: canvasGenerateNodes,
+            existingEdges: canvasDerivedEdges() + canvasManualEdges)
+    }
+
+    /// The candidate under the dragged pin, if any: the drop lands there.
+    var canvasConnectionHoveredID: String? {
+        guard let draft = canvasConnecting,
+              let hit = canvasNode(at: draft.current),
+              canvasConnectionCandidates.contains(hit.id) else { return nil }
+        return hit.id
     }
 
     func updateCanvasConnection(to point: CGPoint) {
@@ -119,14 +168,122 @@ extension AppModel {
     func finishCanvasConnection(at point: CGPoint) {
         guard let draft = canvasConnecting else { return }
         canvasConnecting = nil
-        guard let target = canvasNode(at: point), target.id != draft.from else {
-            return
+        // The release only places the list: it names every node the
+        // pin can take, and the pick connects.
+        canvasConnectionDrop = CanvasConnectionDrop(from: draft.from, at: point)
+    }
+
+    /// Grow a new generation downstream of the pulled pin and link it
+    /// from the source, placed at the drop point.
+    func canvasConnectToNewGeneration(from sourceID: String, atScreen point: CGPoint) {
+        guard let sourceAssetID = canvasAssetId(forNode: sourceID),
+              let targetKind = CanvasGraph.nextGenerationTarget(
+                  sourceAssetKind: asset(id: sourceAssetID)?.kind),
+              let newID = addCanvasNode(kind: .generation, target: targetKind,
+                                        at: canvasWorldPoint(forScreen: point))
+        else { return }
+        canvasConnectionDrop = nil
+        connectCanvas(from: sourceID, to: newID)
+    }
+
+    /// Every other node, for the released pin's list: the fresh ones
+    /// the pin can take first, then the ones already linked from it
+    /// (marked, not pickable again). A node with no generation data
+    /// is neither and stays out.
+    func canvasConnectionListEntries(from sourceID: String)
+        -> [(node: CanvasNode, linked: Bool)] {
+        let fresh = canvasConnectionCandidates(from: sourceID)
+        let sourceAssetID = canvasAssetId(forNode: sourceID)
+        let edges = canvasDerivedEdges() + canvasManualEdges
+        return canvasNodes.compactMap { node -> (node: CanvasNode, linked: Bool)? in
+            guard node.id != sourceID else { return nil }
+            if fresh.contains(node.id) { return (node, false) }
+            let linked = edges.contains {
+                $0.from == sourceID && $0.to == node.id
+            } || node.kind == .generation
+                && node.generateNodeId.flatMap { canvasGenerateNode($0) }
+                    .map { gen in
+                        gen.prompt == sourceAssetID
+                            || (sourceAssetID.map { gen.refs.contains($0) }
+                                ?? false)
+                    } == true
+            return linked ? (node, true) : nil
         }
-        connectCanvas(from: draft.from, to: target.id)
+    }
+
+    /// Take a node from the released pin's list: connect the source to
+    /// it, bringing a hidden generation card back first.
+    func canvasPickConnection(_ targetID: String) {
+        guard let drop = canvasConnectionDrop else { return }
+        canvasConnectionDrop = nil
+        connectCanvas(from: drop.from, to: targetID)
+        if let node = canvasNode(id: targetID), node.kind == .generation,
+           node.generateNodeId.map({ canvasVisibility.isHidden($0) }) == true {
+            restoreCanvasNode(targetID)
+        }
+    }
+
+    /// The name the connectable-node list shows for a card: its own
+    /// title, else its asset's name, else a plain kind word.
+    func canvasNodeDisplayName(_ node: CanvasNode) -> String {
+        if !node.title.isEmpty { return node.title }
+        if let assetID = node.assetId, let asset = asset(id: assetID) {
+            return asset.name
+        }
+        switch node.kind {
+        case .generation: return String(localized: "Generation")
+        case .prompt: return String(localized: "Text")
+        case .asset: return String(localized: "Asset")
+        case .group: return String(localized: "Group")
+        }
+    }
+
+    /// The kind line under a card's name in the connectable-node list.
+    func canvasNodeKindDetail(_ node: CanvasNode) -> String {
+        switch node.kind {
+        case .generation:
+            return node.generateNodeId.flatMap { canvasGenerateNode($0) }
+                .map { String(localized: "Generation") + " · \($0.target)" }
+                ?? String(localized: "Generation")
+        case .asset, .prompt:
+            return node.assetId.flatMap { asset(id: $0) }
+                .map { $0.kind }
+                ?? (node.kind == .prompt ? String(localized: "Text")
+                                           : String(localized: "Asset"))
+        case .group:
+            return String(localized: "Group")
+        }
+    }
+
+    /// The generation node whose panel floats below it, when one is
+    /// selected: the panel is a drop target for its owner's inputs.
+    private var canvasPanelNode: CanvasNode? {
+        guard canvasSelected.count == 1,
+              let id = canvasSelected.first,
+              let node = canvasNode(id: id),
+              node.kind == .generation,
+              let genId = node.generateNodeId,
+              canvasGenerateNode(genId) != nil else { return nil }
+        return node
+    }
+
+    func canvasGenerationPanelRect(for node: CanvasNode) -> CGRect {
+        CanvasGeometry.generationPanelRect(
+            nodeOrigin: canvasScreenPoint(forWorld: node.position),
+            nodeScreenSize: CGSize(
+                width: canvasDisplaySize(for: node).width * canvasZoom,
+                height: canvasDisplaySize(for: node).height * canvasZoom),
+            panelSize: CGSize(width: 560, height: 360))
     }
 
     func canvasNode(at point: CGPoint) -> CanvasNode? {
-        canvasVisibleNodes.reversed().first { node in
+        // The panel floats over the canvas, so it wins the hit test:
+        // dropping on it connects to the node it belongs to.
+        if let panelNode = canvasPanelNode,
+           canvasGenerationPanelRect(for: panelNode).contains(point) {
+            return panelNode
+        }
+        return canvasVisibleNodes.reversed().first { node in
             let rect = CGRect(origin: canvasScreenPoint(forWorld: node.position),
                               size: CGSize(width: canvasDisplaySize(for: node).width
                                                * canvasZoom,
@@ -864,8 +1021,12 @@ extension AppModel {
             case .asset, .prompt:
                 return node.assetId
             case .generation:
+                // The asset on display, not just `started.asset`: a
+                // batch or a picked main may be the only result, and
+                // that is what a downstream link takes.
                 return node.generateNodeId
-                    .flatMap { canvasGenerateNode($0)?.started?.asset }
+                    .flatMap { canvasGenerateNode($0) }
+                    .flatMap { canvasGenerationDisplayAsset($0) }
             case .group:
                 return nil
             }
@@ -1484,6 +1645,8 @@ extension AppModel {
     }
 }
 
+extension GenerateNodeDTO: CanvasConnectionGeneration {}
+
 extension GenerateNodeDTO: CanvasGenerateGraphNode {
     /// The main display: the picked result, else the first made.
     var outputAsset: String? {
@@ -1590,6 +1753,139 @@ struct CanvasView: View {
         nodePickerFocused = false
     }
 
+    /// The connectable-node list at a released pin's drop point: every
+    /// node the pin can actually take (hidden generations included),
+    /// plus a row that grows a new generation downstream. Picking a
+    /// row connects at once; tapping the canvas cancels.
+    private func connectionListOverlay(_ viewport: CGSize) -> some View {
+        Group {
+            if let drop = model.canvasConnectionDrop {
+                let entries = model.canvasConnectionListEntries(from: drop.from)
+                let candidates = entries.map(\.node)
+                let canGrow = model.canvasAssetId(forNode: drop.from)
+                    .flatMap { model.asset(id: $0)?.kind }
+                    .flatMap { CanvasGraph.nextGenerationTarget(
+                        sourceAssetKind: $0) } != nil
+                let listSize = CGSize(
+                    width: 260,
+                    height: min(380, max(
+                        120, 36 + candidates.count * 44
+                            + (candidates.isEmpty ? 36 : 0)
+                            + (canGrow ? 44 : 0) + 24)))
+                let origin = CanvasGeometry.connectionListOrigin(
+                    anchorPin: drop.at,
+                    listSize: listSize, viewport: viewport)
+                ZStack(alignment: .topLeading) {
+                    Rectangle()
+                        .fill(Color.clear)
+                        .contentShape(Rectangle())
+                        .frame(width: viewport.width, height: viewport.height)
+                        .onTapGesture { model.canvasConnectionDrop = nil }
+                    VStack(alignment: .leading, spacing: 0) {
+                        Text(String(localized: "Connect to"))
+                            .font(.headline)
+                            .padding(12)
+                        Divider()
+                        ScrollView {
+                            VStack(spacing: 0) {
+                                ForEach(entries, id: \.node.id) { entry in
+                                    let node = entry.node
+                                    Button {
+                                        if !entry.linked {
+                                            model.canvasPickConnection(node.id)
+                                        }
+                                    } label: {
+                                        HStack(spacing: 10) {
+                                            Image(systemName: entry.linked
+                                                  ? "checkmark.circle"
+                                                  : connectionSymbol(
+                                                      for: node.kind))
+                                                .foregroundStyle(.secondary)
+                                            VStack(alignment: .leading,
+                                                   spacing: 1) {
+                                                Text(model.canvasNodeDisplayName(
+                                                    node))
+                                                    .lineLimit(1)
+                                                Text(model.canvasNodeKindDetail(
+                                                    node)
+                                                    + (entry.linked
+                                                        ? " · "
+                                                            + String(localized: "Connected")
+                                                        : ""))
+                                                    .font(.caption)
+                                                    .foregroundStyle(.secondary)
+                                                    .lineLimit(1)
+                                            }
+                                            Spacer()
+                                        }
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 8)
+                                        .contentShape(Rectangle())
+                                        .opacity(entry.linked ? 0.55 : 1)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(entry.linked)
+                                    Divider()
+                                }
+                                if entries.isEmpty {
+                                    Text(String(localized: "No connectable nodes"))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .padding(12)
+                                }
+                            }
+                        }
+                        if canGrow {
+                            Divider()
+                            Button {
+                                model.canvasConnectToNewGeneration(
+                                    from: drop.from, atScreen: drop.at)
+                            } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "plus.circle")
+                                        .foregroundStyle(.secondary)
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(String(localized: "New generation node"))
+                                        Text(String(localized: "Generation"))
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .frame(width: listSize.width, height: listSize.height)
+                    .background(
+                        Color(nsColor: .windowBackgroundColor),
+                        in: RoundedRectangle(cornerRadius: 14,
+                                             style: .continuous))
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 14,
+                                         style: .continuous)
+                            .strokeBorder(Color.secondary.opacity(0.25))
+                    }
+                    .shadow(color: .black.opacity(0.18), radius: 16, y: 6)
+                    .offset(x: origin.x, y: origin.y)
+                }
+                .frame(width: viewport.width, height: viewport.height)
+            }
+        }
+    }
+
+    private func connectionSymbol(for kind: CanvasNodeKind) -> String {
+        switch kind {
+        case .asset: return "photo"
+        case .prompt: return "text.quote"
+        case .generation: return "sparkles"
+        case .group: return "rectangle.3.group"
+        }
+    }
+
     /// The single generation node whose prompt panel floats below it.
     private var selectedGenerationNode: (node: CanvasNode,
                                          gen: GenerateNodeDTO)? {
@@ -1612,15 +1908,10 @@ struct CanvasView: View {
         // Wider than tall, like the reference panel: room for the
         // reference row and a wide prompt field.
         let panelSize = CGSize(width: 560, height: 360)
-        let origin = model.canvasScreenPoint(forWorld: node.position)
-        let nodeScreenSize = CGSize(
-            width: model.canvasDisplaySize(for: node).width * model.canvasZoom,
-            height: model.canvasDisplaySize(for: node).height * model.canvasZoom)
-        // Always below the node, centred on it -- never clamped to the
-        // viewport, so dragging the node out of the canvas carries the
-        // panel out with it.
-        let x = origin.x + nodeScreenSize.width / 2 - panelSize.width / 2
-        let y = origin.y + nodeScreenSize.height + 12
+        // Centred below the node, never clamped to the viewport, so
+        // dragging the node out of the canvas carries the panel with
+        // it. The same rect is the drop target in canvasNode(at:).
+        let rect = model.canvasGenerationPanelRect(for: node)
         return ZStack {
             CanvasGenerationInspector(model: model, gen: gen)
                 .frame(width: panelSize.width, height: panelSize.height)
@@ -1635,7 +1926,7 @@ struct CanvasView: View {
                 .shadow(color: .black.opacity(0.18), radius: 16, y: 6)
         }
         .frame(width: viewport.width, height: viewport.height)
-        .position(x: x + panelSize.width / 2, y: y + panelSize.height / 2)
+        .position(x: rect.midX, y: rect.midY)
     }
 
     /// The batch's other results, in a strip beside the node at its
@@ -1746,6 +2037,9 @@ struct CanvasView: View {
                         }
                         generationPanelOverlay(proxy.size, node: selected.node,
                                                gen: selected.gen)
+                    }
+                    if model.canvasConnectionDrop != nil {
+                        connectionListOverlay(proxy.size)
                     }
                 }
                 .coordinateSpace(.named("canvas"))
@@ -2032,10 +2326,32 @@ private struct CanvasNodeView: View {
     @Bindable var model: AppModel
     let node: CanvasNode
     @State private var dragStart: CGPoint?
+    @State private var pinDragging = false
     @State private var confirmDeleteGeneration = false
 
     private var selected: Bool { model.canvasSelected.contains(node.id) }
     private var displaySize: CGSize { model.canvasDisplaySize(for: node) }
+    /// A press this close to the output pin (screen points) starts a
+    /// connection, not a node drag. One gesture decides by start
+    /// location: the pin's own highPriorityGesture never beat the
+    /// card's drag, so every pull just moved the node.
+    private func pinHit(_ point: CGPoint) -> Bool {
+        let pin = CanvasGeometry.connectionStart(
+            position: node.position, size: displaySize,
+            zoom: model.canvasZoom, offset: model.canvasOffset)
+        return hypot(point.x - pin.x, point.y - pin.y) <= 24
+    }
+    /// While a pin is pulled, candidates are the recommendation: lit
+    /// up, the rest dimmed, so the drop target is obvious before it lands.
+    private var isConnectionSource: Bool {
+        model.canvasConnecting?.from == node.id
+    }
+    private var isConnectionCandidate: Bool {
+        model.canvasConnectionCandidates.contains(node.id)
+    }
+    private var isConnectionHovered: Bool {
+        model.canvasConnectionHoveredID == node.id
+    }
 
     var body: some View {
         Group {
@@ -2066,14 +2382,20 @@ private struct CanvasNodeView: View {
         .frame(width: displaySize.width, height: displaySize.height)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(selected ? Color.accentColor.opacity(0.08)
+                .fill(isConnectionCandidate ? Color.accentColor.opacity(0.12)
+                       : selected ? Color.accentColor.opacity(0.08)
                                : Color(nsColor: .controlBackgroundColor))
         )
         .overlay {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(selected ? Color.accentColor : Color.secondary.opacity(0.35),
-                              lineWidth: selected ? 2 : 1)
+                .strokeBorder(isConnectionHovered || isConnectionCandidate
+                               || selected ? Color.accentColor
+                                           : Color.secondary.opacity(0.35),
+                              lineWidth: isConnectionHovered ? 3
+                                     : isConnectionCandidate || selected ? 2 : 1)
         }
+        .opacity(model.canvasConnecting != nil && !isConnectionSource
+                 && !isConnectionCandidate ? 0.45 : 1)
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .animation(.snappy(duration: 0.2), value: displaySize)
         // A single tap only: pairing it with a count:2 handler made
@@ -2082,8 +2404,10 @@ private struct CanvasNodeView: View {
         // follows selection alone, so no double tap is needed.
         .onTapGesture {
             if let draft = model.canvasConnecting, draft.from != node.id {
-                model.connectCanvas(from: draft.from, to: node.id)
-                model.canvasConnecting = nil
+                if isConnectionCandidate {
+                    model.connectCanvas(from: draft.from, to: node.id)
+                    model.canvasConnecting = nil
+                }
             } else {
                 let additive = model.canvasSelectionAdditive(
                     flags: NSEvent.modifierFlags)
@@ -2097,10 +2421,18 @@ private struct CanvasNodeView: View {
             // Keep the gesture in a stable space while the node moves.
             DragGesture(minimumDistance: 4, coordinateSpace: .named("canvas"))
                 .onChanged { value in
-                    if dragStart == nil {
-                        dragStart = model.beginCanvasNodeDrag(node.id)
+                    if dragStart == nil && !pinDragging {
+                        if pinHit(value.startLocation) {
+                            pinDragging = true
+                            model.beginCanvasConnection(from: node,
+                                                        at: value.location)
+                        } else {
+                            dragStart = model.beginCanvasNodeDrag(node.id)
+                        }
                     }
-                    if let start = dragStart {
+                    if pinDragging {
+                        model.updateCanvasConnection(to: value.location)
+                    } else if let start = dragStart {
                         model.moveCanvasNode(
                             node.id,
                             to: CGPoint(
@@ -2110,7 +2442,10 @@ private struct CanvasNodeView: View {
                     }
                 }
                 .onEnded { value in
-                    if let start = dragStart {
+                    if pinDragging {
+                        pinDragging = false
+                        model.finishCanvasConnection(at: value.location)
+                    } else if let start = dragStart {
                         model.moveCanvasNode(
                             node.id,
                             to: CGPoint(
@@ -2123,7 +2458,9 @@ private struct CanvasNodeView: View {
         )
         .overlay(alignment: .leading) {
             Circle()
-                .fill(Color.accentColor.opacity(0.25))
+                .fill(isConnectionHovered ? Color.white
+                      : isConnectionCandidate ? Color.accentColor
+                      : Color.accentColor.opacity(0.25))
                 .overlay(Circle().strokeBorder(.white, lineWidth: 1.5))
                 .frame(width: 16, height: 16)
                 .offset(x: -8)
@@ -2134,25 +2471,15 @@ private struct CanvasNodeView: View {
                       ? Color.white : Color.accentColor)
                 .overlay(Circle().strokeBorder(.white, lineWidth: 1.5))
                 .frame(width: 16, height: 16)
-                .contentShape(Circle())
-                .highPriorityGesture(
-                    DragGesture(minimumDistance: 4,
-                                coordinateSpace: .named("canvas"))
-                        .onChanged { value in
-                            if model.canvasConnecting?.from == node.id {
-                                model.updateCanvasConnection(to: value.location)
-                            } else {
-                                model.beginCanvasConnection(from: node,
-                                                            at: value.location)
-                            }
-                        }
-                        .onEnded { value in
-                            model.finishCanvasConnection(at: value.location)
-                        })
+                .allowsHitTesting(false)
         }
         .contextMenu {
             Button(String(localized: "Connect From Here")) {
-                model.beginCanvasConnection(from: node)
+                let pin = CanvasGeometry.connectionStart(
+                    position: node.position, size: displaySize,
+                    zoom: model.canvasZoom, offset: model.canvasOffset)
+                model.canvasConnectionDrop = CanvasConnectionDrop(
+                    from: node.id, at: pin)
             }
             Button(node.kind == .generation
                    ? String(localized: "Hide from Canvas")

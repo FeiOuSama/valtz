@@ -320,6 +320,101 @@ struct CanvasVisibilityTests {
                     $0.from == "asset:made-self" && $0.to == "gen:self"
                 }, "a self-reference must not form a cycle")
 
+        // Dragging from a pin recommends only nodes connectCanvas can
+        // actually take: a generation needs a source asset and a fresh
+        // link, a bound row takes text only, manual edges do not repeat,
+        // and the source never connects to itself.
+        struct ConnectionGeneration: CanvasConnectionGeneration {
+            let id: String
+            var prompt: String? = nil
+            var refs: [String] = []
+            var bound: Bool? = false
+        }
+        let connectNodes = [
+            CanvasConnectNode(id: "asset:pic", kind: "asset", assetID: "pic"),
+            CanvasConnectNode(id: "asset:other", kind: "asset", assetID: "other"),
+            CanvasConnectNode(id: "prompt:words", kind: "prompt", assetID: "words"),
+            CanvasConnectNode(id: "gen:video", kind: "generation", assetID: nil),
+            CanvasConnectNode(id: "gen:linked", kind: "generation", assetID: nil),
+            CanvasConnectNode(id: "gen:texted", kind: "generation", assetID: nil),
+            CanvasConnectNode(id: "gen:bound", kind: "generation", assetID: nil),
+            CanvasConnectNode(id: "gen:maker", kind: "generation", assetID: nil),
+            CanvasConnectNode(id: "gen:orphan", kind: "generation", assetID: nil),
+        ]
+        let connectGenerations: [ConnectionGeneration] = [
+            ConnectionGeneration(id: "video"),
+            ConnectionGeneration(id: "linked", refs: ["pic"]),
+            ConnectionGeneration(id: "texted", prompt: "words"),
+            ConnectionGeneration(id: "bound", bound: true),
+            ConnectionGeneration(id: "maker"),
+        ]
+        let connectEdges = [
+            CanvasEdge(id: "edge:manual", from: "asset:pic", to: "asset:other",
+                       role: "manual"),
+        ]
+        check(CanvasGraph.connectableTargets(
+                from: "asset:pic", sourceAssetID: "pic", sourceIsText: false,
+                nodes: connectNodes, generations: connectGenerations,
+                existingEdges: connectEdges)
+                == ["prompt:words", "gen:video", "gen:texted", "gen:maker"],
+              "an asset recommends fresh generations only, not itself, a "
+              + "linked or bound row, a duplicate manual edge, or a card "
+              + "whose generation data is missing")
+        check(CanvasGraph.connectableTargets(
+                from: "gen:maker", sourceAssetID: nil, sourceIsText: false,
+                nodes: connectNodes, generations: connectGenerations,
+                existingEdges: connectEdges)
+                == ["asset:pic", "asset:other", "prompt:words"],
+              "an unrun generation source has no asset to link, so only "
+              + "manual-edge cards are connectable")
+        check(CanvasGraph.connectableTargets(
+                from: "prompt:words", sourceAssetID: "words", sourceIsText: true,
+                nodes: connectNodes, generations: connectGenerations,
+                existingEdges: connectEdges)
+                == ["asset:pic", "asset:other", "gen:video", "gen:linked",
+                    "gen:bound", "gen:maker"],
+              "a text source takes a bound row and every generation that "
+              + "does not already hold it as prompt")
+        check(CanvasGraph.connectableTargets(
+                from: "asset:ghost", sourceAssetID: "ghost", sourceIsText: false,
+                nodes: connectNodes, generations: connectGenerations,
+                existingEdges: connectEdges).isEmpty,
+              "a source card that is not on the board recommends nothing")
+
+        // A pin dropped on the generation panel lands on its node, and a
+        // pin dropped on empty canvas grows a downstream generation of
+        // the source asset's kind (a prompt seeds an image).
+        let panelRect = CanvasGeometry.generationPanelRect(
+            nodeOrigin: CGPoint(x: 100, y: 200),
+            nodeScreenSize: CGSize(width: 280, height: 180),
+            panelSize: CGSize(width: 560, height: 360))
+        check(panelRect.origin == CGPoint(x: -40, y: 392)
+                && panelRect.size == CGSize(width: 560, height: 360),
+              "the generation panel sits centred below its node, 12pt clear")
+        check(CanvasGraph.nextGenerationTarget(sourceAssetKind: "image") == "image"
+                && CanvasGraph.nextGenerationTarget(sourceAssetKind: "video") == "video"
+                && CanvasGraph.nextGenerationTarget(sourceAssetKind: "audio") == "audio"
+                && CanvasGraph.nextGenerationTarget(sourceAssetKind: "text") == "image"
+                && CanvasGraph.nextGenerationTarget(sourceAssetKind: nil) == nil
+                && CanvasGraph.nextGenerationTarget(sourceAssetKind: "other") == nil,
+              "an empty drop grows the generation kind the source feeds")
+
+        // The connectable-node list hangs off the pulled pin: right of
+        // it when there is room, flipped left near the viewport edge,
+        // and clamped so it never leaves the viewport.
+        let flipped = CanvasGeometry.connectionListOrigin(
+            anchorPin: CGPoint(x: 1000, y: 400),
+            listSize: CGSize(width: 260, height: 300),
+            viewport: CGSize(width: 1200, height: 800))
+        let clamped = CanvasGeometry.connectionListOrigin(
+            anchorPin: CGPoint(x: 200, y: 100),
+            listSize: CGSize(width: 260, height: 300),
+            viewport: CGSize(width: 1200, height: 800))
+        check(flipped == CGPoint(x: 728, y: 250)
+                && clamped == CGPoint(x: 212, y: 8),
+              "the connectable list flips left at the edge and clamps "
+              + "into the viewport")
+
         let identityConflict = CanvasPromptEdit.decide(
             expectedPromptID: "old", expectedText: "draft",
             freshPromptID: "new", freshText: "external")

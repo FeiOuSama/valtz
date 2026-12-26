@@ -17,6 +17,24 @@ struct CanvasEdge: Identifiable, Hashable {
     let role: String
 }
 
+/// The generation fields the connection recommendation reads. `bound`
+/// mirrors Core's bound row: a generation whose prompt brought its own
+/// references takes no further media reference.
+protocol CanvasConnectionGeneration {
+    var id: String { get }
+    var prompt: String? { get }
+    var refs: [String] { get }
+    var bound: Bool? { get }
+}
+
+/// A canvas card as the connection rules see it: its kind is the
+/// `CanvasNodeKind` raw value.
+struct CanvasConnectNode: Equatable {
+    let id: String
+    let kind: String
+    let assetID: String?
+}
+
 /// Transient state for a double-click on empty canvas. The screen location
 /// anchors the picker; the world location is used when a node is chosen.
 struct CanvasBlankCanvasInteraction: Equatable {
@@ -130,6 +148,51 @@ enum CanvasNodeAspect {
             }
             return CGSize(width: Double(pixelWidth) * scale,
                           height: Double(pixelHeight) * scale)
+        }
+    }
+
+    /// The nodes a pin pulled from `sourceID` can actually connect to,
+    /// so the drag can recommend them before the drop. A generation takes
+    /// the source only with an asset (an unrun generation source has
+    /// none), a link it does not already hold as prompt or reference, and
+    /// a bound row only from text. Every other card takes a manual edge
+    /// unless one already runs from the source. The source itself and a
+    /// generation card whose data is missing never qualify.
+    static func connectableTargets<G: CanvasConnectionGeneration>(
+        from sourceID: String, sourceAssetID: String?, sourceIsText: Bool,
+        nodes: [CanvasConnectNode], generations: [G],
+        existingEdges: [CanvasEdge]) -> Set<String> {
+        guard nodes.contains(where: { $0.id == sourceID }) else { return [] }
+        var out: Set<String> = []
+        for node in nodes where node.id != sourceID {
+            if node.kind == "generation" {
+                guard let sourceAssetID, node.id.hasPrefix("gen:"),
+                      let generation = generations.first(where: {
+                          $0.id == String(node.id.dropFirst(4))
+                      }) else { continue }
+                guard generation.prompt != sourceAssetID,
+                      !generation.refs.contains(sourceAssetID) else { continue }
+                if generation.bound == true && !sourceIsText { continue }
+                out.insert(node.id)
+            } else if !existingEdges.contains(where: {
+                $0.from == sourceID && $0.to == node.id
+            }) {
+                out.insert(node.id)
+            }
+        }
+        return out
+    }
+
+    /// The generation a pin dropped on empty canvas grows downstream of
+    /// a source asset: its own kind, a prompt seeding an image. Nil when
+    /// the source has no asset to feed one.
+    static func nextGenerationTarget(sourceAssetKind: String?) -> String? {
+        switch sourceAssetKind {
+        case "image": return "image"
+        case "video": return "video"
+        case "audio": return "audio"
+        case "text": return "image"
+        default: return nil
         }
     }
 

@@ -137,6 +137,7 @@ final class AppModel: TuningHost {
     var canvasSelected: Set<String> = []
     var canvasInspectorOpen = false
     var canvasConnecting: CanvasConnectionDraft?
+    var canvasConnectionDrop: CanvasConnectionDrop?
     var canvasViewportSize: CGSize = .zero
     @ObservationIgnored var canvasLoadedProject: String?
     @ObservationIgnored var canvasSuspended = false

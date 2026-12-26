@@ -20,6 +20,33 @@ enum CanvasGeometry {
                        y: origin.y + size.height * zoom / 2)
     }
 
+    /// The generation panel's screen rect: centred on its node, 12pt
+    /// below it, in screen space like the overlay that draws it.
+    static func generationPanelRect(nodeOrigin: CGPoint,
+                                    nodeScreenSize: CGSize,
+                                    panelSize: CGSize) -> CGRect {
+        CGRect(
+            origin: CGPoint(
+                x: nodeOrigin.x + nodeScreenSize.width / 2 - panelSize.width / 2,
+                y: nodeOrigin.y + nodeScreenSize.height + 12),
+            size: panelSize)
+    }
+
+    /// Where the connectable-node list hangs from a pulled pin: 12pt
+    /// right of the pin, centred on it, flipped to the pin's left when
+    /// the right side runs past the viewport, and clamped inside it.
+    static func connectionListOrigin(anchorPin: CGPoint, listSize: CGSize,
+                                     viewport: CGSize) -> CGPoint {
+        var x = anchorPin.x + 12
+        if x + listSize.width > viewport.width - 8 {
+            x = anchorPin.x - listSize.width - 12
+        }
+        x = max(8, x)
+        let y = min(max(8, anchorPin.y - listSize.height / 2),
+                    max(8, viewport.height - listSize.height - 8))
+        return CGPoint(x: x, y: y)
+    }
+
     /// Find a free canvas position, preferring the current viewport. The
     /// fixed candidates keep the usual layout compact; if they are all
     /// occupied, expand a grid instead of repeatedly returning one point.
