@@ -183,17 +183,24 @@ enum CanvasNodeAspect {
         return out
     }
 
-    /// The generation a pin dropped on empty canvas grows downstream of
-    /// a source asset: its own kind, a prompt seeding an image. Nil when
-    /// the source has no asset to feed one.
-    static func nextGenerationTarget(sourceAssetKind: String?) -> String? {
+    /// The generation kinds a pin can grow downstream of `sourceAssetKind`,
+    /// in the order offered. Core's `reads(target, kind)` takes a picture
+    /// for image and video, a clip for video and audio, a sound for audio
+    /// and video; words seed image or video.
+    static func newGenerationTargets(sourceAssetKind: String?) -> [String] {
         switch sourceAssetKind {
-        case "image": return "image"
-        case "video": return "video"
-        case "audio": return "audio"
-        case "text": return "image"
-        default: return nil
+        case "image": return ["image", "video"]
+        case "video": return ["video", "audio"]
+        case "audio": return ["audio", "video"]
+        case "text":  return ["image", "video"]
+        default:      return []
         }
+    }
+
+    /// The primary generation a pin dropped on empty canvas grows
+    /// downstream of a source asset. Nil when the source has no asset.
+    static func nextGenerationTarget(sourceAssetKind: String?) -> String? {
+        newGenerationTargets(sourceAssetKind: sourceAssetKind).first
     }
 
     /// A prompt owned by a generation is edited inside that generation, not

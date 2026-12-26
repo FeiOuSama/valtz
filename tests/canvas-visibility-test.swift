@@ -391,6 +391,16 @@ struct CanvasVisibilityTests {
         check(panelRect.origin == CGPoint(x: -40, y: 392)
                 && panelRect.size == CGSize(width: 560, height: 360),
               "the generation panel sits centred below its node, 12pt clear")
+        check(CanvasGraph.newGenerationTargets(sourceAssetKind: "image")
+                == ["image", "video"]
+                && CanvasGraph.newGenerationTargets(sourceAssetKind: "video")
+                    == ["video", "audio"]
+                && CanvasGraph.newGenerationTargets(sourceAssetKind: "audio")
+                    == ["audio", "video"]
+                && CanvasGraph.newGenerationTargets(sourceAssetKind: "text")
+                    == ["image", "video"]
+                && CanvasGraph.newGenerationTargets(sourceAssetKind: nil).isEmpty,
+              "a pin can grow every generation kind that reads the source")
         check(CanvasGraph.nextGenerationTarget(sourceAssetKind: "image") == "image"
                 && CanvasGraph.nextGenerationTarget(sourceAssetKind: "video") == "video"
                 && CanvasGraph.nextGenerationTarget(sourceAssetKind: "audio") == "audio"

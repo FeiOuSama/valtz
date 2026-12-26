@@ -4613,6 +4613,16 @@
         }
       }
     },
+    "No connectable nodes" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "没有可连接的节点"
+          }
+        }
+      }
+    },
     "No clip or sound heard" : {
       "localizations" : {
         "zh-Hans" : {
@@ -10833,6 +10843,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "连接工具框架"
+          }
+        }
+      }
+    },
+    "Connect to" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "连接到"
           }
         }
       }

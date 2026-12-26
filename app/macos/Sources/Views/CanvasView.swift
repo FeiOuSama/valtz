@@ -135,15 +135,14 @@ extension AppModel {
     }
 
     /// The nodes a pin pulled from `sourceID` can actually take.
-    /// Hidden generation cards count too: the list names them and
-    /// picking one brings it back.
+    /// Cards removed from the board are hidden, so they do not count.
     func canvasConnectionCandidates(from sourceID: String) -> Set<String> {
         let sourceAssetID = canvasAssetId(forNode: sourceID)
         let sourceIsText = sourceAssetID.flatMap { asset(id: $0)?.kind } == "text"
         return CanvasGraph.connectableTargets(
             from: sourceID, sourceAssetID: sourceAssetID,
             sourceIsText: sourceIsText,
-            nodes: canvasNodes.map {
+            nodes: canvasVisibleNodes.map {
                 CanvasConnectNode(id: $0.id, kind: $0.kind.rawValue,
                                   assetID: $0.assetId)
             },
@@ -173,11 +172,22 @@ extension AppModel {
         canvasConnectionDrop = CanvasConnectionDrop(from: draft.from, at: point)
     }
 
+    /// The generation kinds a new downstream card can be made as,
+    /// derived from the source asset's kind (picture, clip or sound).
+    func canvasNewGenerationTargets(from sourceID: String) -> [String] {
+        let kind = canvasAssetId(forNode: sourceID)
+            .flatMap { asset(id: $0)?.kind }
+        return CanvasGraph.newGenerationTargets(sourceAssetKind: kind)
+    }
+
     /// Grow a new generation downstream of the pulled pin and link it
-    /// from the source, placed at the drop point.
-    func canvasConnectToNewGeneration(from sourceID: String, atScreen point: CGPoint) {
+    /// from the source, placed at the drop point. `target` chooses the
+    /// generation kind (image or video from a picture, for example).
+    func canvasConnectToNewGeneration(from sourceID: String,
+                                      atScreen point: CGPoint,
+                                      target: String? = nil) {
         guard let sourceAssetID = canvasAssetId(forNode: sourceID),
-              let targetKind = CanvasGraph.nextGenerationTarget(
+              let targetKind = target ?? CanvasGraph.nextGenerationTarget(
                   sourceAssetKind: asset(id: sourceAssetID)?.kind),
               let newID = addCanvasNode(kind: .generation, target: targetKind,
                                         at: canvasWorldPoint(forScreen: point))
@@ -186,41 +196,37 @@ extension AppModel {
         connectCanvas(from: sourceID, to: newID)
     }
 
-    /// Every other node, for the released pin's list: the fresh ones
-    /// the pin can take first, then the ones already linked from it
-    /// (marked, not pickable again). A node with no generation data
-    /// is neither and stays out.
+    /// Every other visible node, for the released pin's list: the fresh
+    /// ones the pin can take first, then the ones already linked from it
+    /// (marked, not pickable again). Cards removed from the canvas are
+    /// hidden and stay out; so do nodes with no generation data.
     func canvasConnectionListEntries(from sourceID: String)
         -> [(node: CanvasNode, linked: Bool)] {
         let fresh = canvasConnectionCandidates(from: sourceID)
         let sourceAssetID = canvasAssetId(forNode: sourceID)
         let edges = canvasDerivedEdges() + canvasManualEdges
-        return canvasNodes.compactMap { node -> (node: CanvasNode, linked: Bool)? in
+        return canvasVisibleNodes.compactMap { node -> (node: CanvasNode, linked: Bool)? in
             guard node.id != sourceID else { return nil }
             if fresh.contains(node.id) { return (node, false) }
+            let linkedFromAsset = sourceAssetID.map { id in
+                node.kind == .generation
+                    && node.generateNodeId.flatMap { canvasGenerateNode($0) }
+                        .map { $0.prompt == id || $0.refs.contains(id) }
+                        == true
+            } ?? false
             let linked = edges.contains {
                 $0.from == sourceID && $0.to == node.id
-            } || node.kind == .generation
-                && node.generateNodeId.flatMap { canvasGenerateNode($0) }
-                    .map { gen in
-                        gen.prompt == sourceAssetID
-                            || (sourceAssetID.map { gen.refs.contains($0) }
-                                ?? false)
-                    } == true
+            } || linkedFromAsset
             return linked ? (node, true) : nil
         }
     }
 
-    /// Take a node from the released pin's list: connect the source to
-    /// it, bringing a hidden generation card back first.
+    /// Take a visible node from the released pin's list: connect the
+    /// source to it.
     func canvasPickConnection(_ targetID: String) {
         guard let drop = canvasConnectionDrop else { return }
         canvasConnectionDrop = nil
         connectCanvas(from: drop.from, to: targetID)
-        if let node = canvasNode(id: targetID), node.kind == .generation,
-           node.generateNodeId.map({ canvasVisibility.isHidden($0) }) == true {
-            restoreCanvasNode(targetID)
-        }
     }
 
     /// The name the connectable-node list shows for a card: its own
@@ -1754,24 +1760,21 @@ struct CanvasView: View {
     }
 
     /// The connectable-node list at a released pin's drop point: every
-    /// node the pin can actually take (hidden generations included),
-    /// plus a row that grows a new generation downstream. Picking a
-    /// row connects at once; tapping the canvas cancels.
+    /// visible node the pin can take, followed by a row for each new
+    /// generation kind that reads the source (image and video from a
+    /// picture, for instance). Picking a row connects at once; tapping
+    /// the canvas cancels. Cards removed from the board stay out.
     private func connectionListOverlay(_ viewport: CGSize) -> some View {
         Group {
             if let drop = model.canvasConnectionDrop {
                 let entries = model.canvasConnectionListEntries(from: drop.from)
-                let candidates = entries.map(\.node)
-                let canGrow = model.canvasAssetId(forNode: drop.from)
-                    .flatMap { model.asset(id: $0)?.kind }
-                    .flatMap { CanvasGraph.nextGenerationTarget(
-                        sourceAssetKind: $0) } != nil
+                let newTargets = model.canvasNewGenerationTargets(from: drop.from)
                 let listSize = CGSize(
                     width: 260,
                     height: min(380, max(
-                        120, 36 + candidates.count * 44
-                            + (candidates.isEmpty ? 36 : 0)
-                            + (canGrow ? 44 : 0) + 24)))
+                        120, 36 + entries.count * 44
+                            + (entries.isEmpty ? 36 : 0)
+                            + newTargets.count * 44 + 24)))
                 let origin = CanvasGeometry.connectionListOrigin(
                     anchorPin: drop.at,
                     listSize: listSize, viewport: viewport)
@@ -1835,18 +1838,20 @@ struct CanvasView: View {
                                 }
                             }
                         }
-                        if canGrow {
+                        ForEach(newTargets, id: \.self) { target in
                             Divider()
                             Button {
                                 model.canvasConnectToNewGeneration(
-                                    from: drop.from, atScreen: drop.at)
+                                    from: drop.from, atScreen: drop.at,
+                                    target: target)
                             } label: {
                                 HStack(spacing: 10) {
-                                    Image(systemName: "plus.circle")
+                                    Image(systemName: newGenerationSymbol(target))
                                         .foregroundStyle(.secondary)
                                     VStack(alignment: .leading, spacing: 1) {
-                                        Text(String(localized: "New generation node"))
-                                        Text(String(localized: "Generation"))
+                                        Text(newGenerationTitle(target))
+                                        Text(String(localized: "Generation")
+                                             + " · \(target)")
                                             .font(.caption)
                                             .foregroundStyle(.secondary)
                                     }
@@ -1883,6 +1888,23 @@ struct CanvasView: View {
         case .prompt: return "text.quote"
         case .generation: return "sparkles"
         case .group: return "rectangle.3.group"
+        }
+    }
+
+    private func newGenerationTitle(_ target: String) -> String {
+        switch target {
+        case "image": return String(localized: "New Picture Generation")
+        case "video": return String(localized: "New Clip Generation")
+        case "audio": return String(localized: "New Sound Generation")
+        default:      return String(localized: "New generation node")
+        }
+    }
+
+    private func newGenerationSymbol(_ target: String) -> String {
+        switch target {
+        case "video": return "film"
+        case "audio": return "waveform"
+        default:      return "plus.circle"
         }
     }
 
