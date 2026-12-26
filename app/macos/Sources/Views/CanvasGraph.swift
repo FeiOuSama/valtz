@@ -311,6 +311,15 @@ struct CanvasPromptEditorState: Equatable {
         load(snapshot)
     }
 
+    /// Record Core's last known state without touching the draft: the
+    /// acknowledgement authorises the next commit, the draft is the
+    /// user's words, and conflating them made a click that arrived
+    /// before the first snapshot landed unable to commit at all.
+    mutating func acknowledge(_ snapshot: CanvasPromptEdit.Snapshot) {
+        acknowledged = snapshot
+        conflict = nil
+    }
+
     mutating func conflicted(_ value: CanvasPromptConflict) {
         conflict = value
     }

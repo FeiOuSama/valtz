@@ -442,11 +442,13 @@ extension AppModel {
 
     /// Pull nodes back inside the viewport when a grown display size
     /// (a result landing at the real image's ratio) pushes them past
-    /// an edge. Runs after generation nodes sync, before persisting.
-    private func keepCanvasNodesInViewport() {
+    /// an edge. Returns whether anything moved.
+    @discardableResult
+    func keepCanvasNodesInViewport() -> Bool {
         let viewport = canvasViewportSize
-        guard viewport.width > 0, viewport.height > 0 else { return }
+        guard viewport.width > 0, viewport.height > 0 else { return false }
         let margin: CGFloat = 8
+        var moved = false
         for i in canvasNodes.indices {
             let node = canvasNodes[i]
             let screen = canvasScreenPoint(forWorld: node.position)
@@ -464,10 +466,12 @@ extension AppModel {
                     - (screen.y + size.height * canvasZoom)
             }
             guard dx != 0 || dy != 0 else { continue }
+            moved = true
             canvasNodes[i].position = CGPoint(
                 x: node.position.x + dx / max(0.1, canvasZoom),
                 y: node.position.y + dy / max(0.1, canvasZoom))
         }
+        return moved
     }
 
     func canvasGenerateNode(_ id: String) -> GenerateNodeDTO? {
@@ -1090,6 +1094,13 @@ extension AppModel {
 
         canvasPendingPromptAssets.removeValue(forKey: nodeId)
         reloadAssets()
+        // Adopt the linked node now, not only through the asynchronous
+        // atlas reload that reloadAssets schedules: callers decide from
+        // canvasGenerateNodes (whether a prompt is linked, whether the
+        // node has started) immediately after this returns, and a stale
+        // copy there makes one click commit the prompt and a second
+        // click start it.
+        _ = readCanvasGeneration(nodeId, core: core, projectId: projectId)
         return .saved(CanvasPromptEdit.Snapshot(promptID: promptID, text: text))
     }
 
@@ -1188,9 +1199,48 @@ extension AppModel {
             flash(r.message, level: .error)
             return
         }
+        // Adopt the started node from the reply itself: the inspector
+        // freezes and shows progress from canvasGenerateNodes, and the
+        // asynchronous reload below may be cancelled or discarded by an
+        // external canvas adoption before it lands.
+        if let payload = r.payload["node"] as? [String: Any],
+           let gen = DTO.decode(GenerateNodeDTO.self, payload) {
+            adoptCanvasGeneration(gen)
+        }
         reloadAssets(force: true)
         reloadTasks()
         reloadCanvasGenerateNodes()
+    }
+
+    /// ⌘V in a node's prompt field: a picture or file on the pasteboard
+    /// becomes a reference linked to the node, as a drop would. Returns
+    /// false for plain words, which the text editor pastes itself.
+    func pasteCanvasGenerationReference(_ nodeId: String) -> Bool {
+        let pb = NSPasteboard.general
+        var urls: [URL] = []
+        if let objects = pb.readObjects(forClasses: [NSURL.self],
+                                        options: nil) as? [URL] {
+            urls = objects.filter(\.isFileURL)
+        }
+        if urls.isEmpty,
+           let data = pb.data(forType: .png) ?? pb.data(forType: .tiff) {
+            let ext = pb.data(forType: .png) != nil ? "png" : "tiff"
+            let url = FileManager.default.temporaryDirectory
+                .appendingPathComponent(
+                    "canvas-paste-\(UUID().uuidString).\(ext)")
+            do { try data.write(to: url) } catch { return false }
+            urls = [url]
+        }
+        guard !urls.isEmpty else { return false }
+        let job = importFiles(urls, placement: "copy")
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            let ids = await self.importedAssets(urls, job: job)
+            for id in ids.compactMap({ $0 }) {
+                self.connectCanvas(from: "asset:\(id)", to: "gen:\(nodeId)")
+            }
+        }
+        return true
     }
 
     /// Rewrite a canvas node's committed prompt with the assistant, as the
@@ -1457,11 +1507,10 @@ struct CanvasView: View {
         let nodeScreenSize = CGSize(
             width: model.canvasDisplaySize(for: node).width * model.canvasZoom,
             height: model.canvasDisplaySize(for: node).height * model.canvasZoom)
-        // Always below the node, even when the canvas has been panned so
-        // the panel runs off the bottom of the viewport.
-        let x = min(max(8, origin.x + nodeScreenSize.width / 2
-                            - panelSize.width / 2),
-                    max(8, viewport.width - panelSize.width - 8))
+        // Always below the node, centred on it -- never clamped to the
+        // viewport, so dragging the node out of the canvas carries the
+        // panel out with it.
+        let x = origin.x + nodeScreenSize.width / 2 - panelSize.width / 2
         let y = origin.y + nodeScreenSize.height + 12
         return ZStack {
             CanvasGenerationInspector(model: model, gen: gen)
@@ -1551,6 +1600,18 @@ struct CanvasView: View {
                 }
                 .onChange(of: proxy.size) { _, newSize in
                     model.canvasViewportSize = newSize
+                }
+                // A result landing grows a node to the real image's
+                // ratio; keep it inside the viewport as it grows.
+                .onChange(of: model.canvasGenerateNodes) { _, _ in
+                    if model.keepCanvasNodesInViewport() {
+                        model.persistCanvas()
+                    }
+                }
+                .onChange(of: model.assets) { _, _ in
+                    if model.keepCanvasNodesInViewport() {
+                        model.persistCanvas()
+                    }
                 }
             }
         }
@@ -2301,6 +2362,12 @@ private struct CanvasGenerationInspector: View {
             set: { promptEditor.edit(to: $0) })
     }
 
+    /// ⌘V in the prompt field: a picture or file on the pasteboard
+    /// becomes a reference; plain words fall through to the editor.
+    private func handlePromptPaste() -> KeyPress.Result {
+        model.pasteCanvasGenerationReference(gen.id) ? .handled : .ignored
+    }
+
     private func promptSnapshot(
         for generation: GenerateNodeDTO
     ) -> CanvasPromptEdit.Snapshot {
@@ -2341,7 +2408,17 @@ private struct CanvasGenerationInspector: View {
     @discardableResult
     private func commitPromptDraft() -> Bool {
         guard !frozen else { return true }
-        guard promptEditor.conflict == nil else { return false }
+        // No acknowledgement yet, or its text was not read when the
+        // inspector first loaded: refresh Core's state synchronously
+        // and acknowledge it, keeping the draft. syncPromptFromModel
+        // refuses while the field is focused, so without this a Run
+        // click (which happens while focused) could never commit on
+        // its first attempt.
+        if acknowledgedPrompt?.text == nil {
+            model.reloadAssets(force: true)
+            let snapshot = promptSnapshot(for: currentGeneration)
+            if snapshot.text != nil { promptEditor.acknowledge(snapshot) }
+        }
         // A single attempt can race an asset read (the snapshot's text
         // not yet loaded, or a revision bump mid-commit): sync and
         // retry once before giving up, so a click on Run starts.
@@ -2363,8 +2440,21 @@ private struct CanvasGenerationInspector: View {
                 adoptPromptSnapshot(snapshot)
                 return true
             case .conflict(let conflict):
-                promptEditor.conflicted(conflict)
-                return false
+                // Prompts live inside their node: the draft wins. Retry
+                // once against the fresh snapshot instead of asking.
+                guard let node = conflict.node, let text = node.text,
+                      attempt == 0 else { return false }
+                switch model.setCanvasGenerationPrompt(
+                    gen.id, promptDraft,
+                    expectedPromptID: node.promptID,
+                    expectedText: text) {
+                case .saved(let snapshot):
+                    guard snapshot.text != nil else { return false }
+                    adoptPromptSnapshot(snapshot)
+                    return true
+                default:
+                    return false
+                }
             case .failed:
                 syncPromptFromModel()
                 if attempt == 1 {
@@ -2375,6 +2465,46 @@ private struct CanvasGenerationInspector: View {
             }
         }
         return false
+    }
+
+    /// The prompt input field, kept apart so the body type-checks
+    /// quickly: placeholder, editor, and the ⌘V paste interception.
+    private var promptField: some View {
+        ZStack(alignment: .topLeading) {
+            if promptDraft.isEmpty {
+                Text(isImage
+                    ? String(localized: "Describe the picture to generate…")
+                    : String(localized: "Type a prompt…"))
+                    .font(.body)
+                    .foregroundStyle(.tertiary)
+                    .padding(8)
+                    .allowsHitTesting(false)
+            }
+            TextEditor(text: promptBinding)
+                .font(.body)
+                .frame(minHeight: 80, maxHeight: .infinity)
+                .scrollContentBackground(.hidden)
+                .focused($promptFocused)
+                // The editor's own inset is smaller than the placeholder's
+                // 8pt: pad it up so the cursor's vertical centre sits on
+                // the placeholder text's horizontal midline, instead of
+                // moving the placeholder -- and a touch left, so the
+                // cursor never covers the placeholder's first glyph.
+                .padding(.horizontal, 4)
+                .padding(.top, 8)
+                .onKeyPress(KeyEquivalent("v"), phases: .down) { press in
+                    press.modifiers.contains(.command)
+                        ? handlePromptPaste() : .ignored
+                }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.secondary.opacity(0.06)))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.secondary.opacity(0.25))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var modelOptions: [CatalogModel] {
@@ -2395,60 +2525,8 @@ private struct CanvasGenerationInspector: View {
         VStack(alignment: .leading, spacing: 10) {
             settingsDisclosure
             referencesSection
-            ZStack(alignment: .topLeading) {
-                if promptDraft.isEmpty {
-                    Text(isImage
-                        ? String(localized: "Describe the picture to generate…")
-                        : String(localized: "Type a prompt…"))
-                        .font(.body)
-                        .foregroundStyle(.tertiary)
-                        .padding(8)
-                        .allowsHitTesting(false)
-                }
-                TextEditor(text: promptBinding)
-                    .font(.body)
-                    .frame(minHeight: 80, maxHeight: .infinity)
-                    .scrollContentBackground(.hidden)
-                    .focused($promptFocused)
-                if let conflict = promptEditor.conflict {
-                    VStack(alignment: .leading, spacing: 4) {
-                        if conflict.pending != nil {
-                            Button(String(localized: "Use Pending Asset")) {
-                                switch model.resolveCanvasPendingPrompt(gen.id) {
-                                case .saved(let snapshot):
-                                    guard snapshot.text != nil else { return }
-                                    adoptPromptSnapshot(snapshot)
-                                case .conflict(let newConflict):
-                                    promptEditor.conflicted(newConflict)
-                                case .failed:
-                                    break
-                                }
-                            }
-                            .font(.caption)
-                            .disabled(promptEditor.pendingResolution() == nil)
-                        }
-                        if conflict.node?.text != nil {
-                            Button(String(localized: "Use External Prompt")) {
-                                if promptEditor.useExternal() {
-                                    model.forgetCanvasPendingPrompt(gen.id)
-                                }
-                            }
-                            .font(.caption)
-                            .disabled(promptEditor.externalResolution() == nil)
-                        }
-                    }
-                    .padding(8)
-                }
-            }
-            .disabled(frozen)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.secondary.opacity(0.06)))
-            .overlay {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .strokeBorder(Color.secondary.opacity(0.25))
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            promptField
+                .disabled(frozen)
             bottomBar
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -2671,6 +2749,8 @@ private struct CanvasGenerationInspector: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .clipShape(Circle())
+                .disabled(promptDraft.trimmingCharacters(
+                    in: .whitespacesAndNewlines).isEmpty)
                 .help(String(localized: "Run"))
             } else {
                 Button(String(localized: "Duplicate")) {

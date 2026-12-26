@@ -240,6 +240,55 @@ extension AppDelegate {
             FileHandle.standardError.write(Data(
                 "snapshot: canvas-disconnect asset=\(assetID) generation=\(generationID) stillLinked=\(refs.contains(assetID)) cardPresent=\(m.canvasNode(id: assetNodeID) != nil)\n".utf8))
         }
+        // Canvas run regression: one Run must commit the draft prompt and
+        // start in one click. The started node must be adopted from the
+        // start reply itself, not only from the asynchronous atlas reload
+        // that follows it -- otherwise a click can commit the prompt and
+        // leave the node looking unrun until a second click.
+        if let m = model, env["VALTZ_SNAPSHOT_CANVAS_RUN"] != nil {
+            guard let core = m.core, let projectID = m.projectId else {
+                FileHandle.standardError.write(Data(
+                    "snapshot: canvas-run setup=failed\n".utf8))
+                return
+            }
+            let added = core.generateNode(project: projectID, "add",
+                                          ["target": "image"])
+            guard added.ok,
+                  let payload = added.payload["node"] as? [String: Any],
+                  let generationID = payload["id"] as? String else {
+                FileHandle.standardError.write(Data(
+                    "snapshot: canvas-run setup=failed\n".utf8))
+                return
+            }
+            m.show(.canvas)
+            for _ in 0..<40 where m.canvasGenerateNode(generationID) == nil {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard m.canvasGenerateNode(generationID) != nil else {
+                FileHandle.standardError.write(Data(
+                    "snapshot: canvas-run setup=failed\n".utf8))
+                return
+            }
+            let prompt = "canvas run regression probe"
+            let committed = m.setCanvasGenerationPrompt(
+                generationID, prompt, expectedPromptID: nil,
+                expectedText: "")
+            guard case .saved = committed,
+                  let linked = m.canvasGenerateNode(generationID),
+                  linked.prompt != nil else {
+                let got = core.generateNode(project: projectID, "get",
+                                            ["node": generationID])
+                let corePrompt = (got.payload["node"] as? [String: Any])?["prompt"] as? String
+                FileHandle.standardError.write(Data(
+                    "snapshot: canvas-run commit=failed committed=\(committed) uiPrompt=\(m.canvasGenerateNode(generationID)?.prompt ?? "-") corePrompt=\(corePrompt ?? "-") coreOK=\(got.ok) coreMsg=\(got.message)\n".utf8))
+                return
+            }
+            m.startCanvasGeneration(generationID)
+            // No sleep: the start reply must already show as started.
+            let startedNow = m.canvasGenerateNode(generationID)?.started != nil
+            FileHandle.standardError.write(Data(
+                "snapshot: canvas-run generation=\(generationID) committed=true startedSync=\(startedNow)\n".utf8))
+        }
         // Canvas thumbnail refresh regression: change a real composition's
         // source without changing its asset ID. Core must draw the new source;
         // the already-visible canvas card must not keep the old thumbnail.

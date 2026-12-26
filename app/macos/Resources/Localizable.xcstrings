@@ -56677,6 +56677,26 @@
           }
         }
       }
+    },
+    "Use External Prompt" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "使用外部提示词"
+          }
+        }
+      }
+    },
+    "Use Pending Asset" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "使用待处理资产"
+          }
+        }
+      }
     }
   },
   "version" : "1.0"
