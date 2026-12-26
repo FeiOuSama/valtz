@@ -57,10 +57,20 @@ struct CanvasVisibilityTests {
                 && CanvasGraph.CanvasNodeAspect.ratio(forWidth: 0, height: 0) == nil
                 && CanvasGraph.CanvasNodeAspect.ratio(forWidth: 1000, height: 333) == nil,
               "only known aspect ratios round-trip from stored dimensions")
-        check(CanvasGraph.CanvasNodeAspect.longestSide(forTier: "480") == 480
-                && CanvasGraph.CanvasNodeAspect.longestSide(forTier: "720") == 720
-                && CanvasGraph.CanvasNodeAspect.tier(forLongestSide: 480) == "480"
-                && CanvasGraph.CanvasNodeAspect.tier(forLongestSide: 720) == "720"
+        check(CanvasGraph.CanvasNodeAspect.shortSide(forTier: "480") == 480
+                && CanvasGraph.CanvasNodeAspect.shortSide(forTier: "720") == 720
+                && CanvasGraph.CanvasNodeAspect.dimensions(
+                    ratio: (16, 9), tier: "720")?.width == 1280
+                && CanvasGraph.CanvasNodeAspect.dimensions(
+                    ratio: (16, 9), tier: "720")?.height == 720
+                && CanvasGraph.CanvasNodeAspect.dimensions(
+                    ratio: (16, 9), tier: "480")?.height == 480
+                && CanvasGraph.CanvasNodeAspect.dimensions(
+                    ratio: (9, 16), tier: "720")?.width == 720
+                && CanvasGraph.CanvasNodeAspect.tier(
+                    forWidth: 1280, height: 720) == "720"
+                && CanvasGraph.CanvasNodeAspect.tier(
+                    forWidth: 848, height: 480) == "480"
                 && CanvasGraph.CanvasNodeAspect.longestSide(forTier: "1k") == 1024
                 && CanvasGraph.CanvasNodeAspect.longestSide(forTier: "1.5k") == 1536
                 && CanvasGraph.CanvasNodeAspect.longestSide(forTier: "2k") == 2048

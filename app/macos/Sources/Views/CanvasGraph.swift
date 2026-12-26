@@ -81,9 +81,6 @@ enum CanvasNodeAspect {
 
         static func dimensions(ratio: (Int, Int), longestSide: Int)
             -> (width: Int, height: Int) {
-            func aligned(_ value: Double) -> Int {
-                max(16, Int((value / 16).rounded()) * 16)
-            }
             if ratio.0 >= ratio.1 {
                 return (width: longestSide,
                         height: aligned(Double(longestSide) * Double(ratio.1)
@@ -109,11 +106,9 @@ enum CanvasNodeAspect {
         }
 
         /// Longest side for a reference-resolution tier; nil follows the
-        /// first reference at its own size.
+        /// first reference at its own size or uses a short-side video tier.
         static func longestSide(forTier tier: String) -> Int? {
             switch tier {
-            case "480": return 480
-            case "720": return 720
             case "1k": return 1024
             case "1.5k": return 1536
             case "2k": return 2048
@@ -121,12 +116,51 @@ enum CanvasNodeAspect {
             }
         }
 
+        private static func aligned(_ value: Double) -> Int {
+            max(16, Int((value / 16).rounded()) * 16)
+        }
+
+        /// Short side for a video resolution tier: 480p is about
+        /// 848x480 and 720p 1280x720 at 16:9.
+        static func shortSide(forTier tier: String) -> Int? {
+            switch tier {
+            case "480": return 480
+            case "720": return 720
+            default: return nil
+            }
+        }
+
+        /// Dimensions for a tier at the chosen ratio. 1k/1.5k/2k name
+        /// the longest side, while 480/720 name the short side.
+        static func dimensions(ratio: (Int, Int), tier: String)
+            -> (width: Int, height: Int)? {
+            if let longestSide = longestSide(forTier: tier) {
+                return dimensions(ratio: ratio, longestSide: longestSide)
+            }
+            guard let short = shortSide(forTier: tier) else { return nil }
+            let long = aligned(Double(short)
+                * Double(max(ratio.0, ratio.1))
+                / Double(min(ratio.0, ratio.1)))
+            return ratio.0 >= ratio.1 ? (width: long, height: short)
+                                      : (width: short, height: long)
+        }
+
         static func tier(forLongestSide longestSide: Int) -> String {
             if longestSide >= 1792 { return "2k" }
             if longestSide >= 1280 { return "1.5k" }
             if longestSide >= 900 { return "1k" }
-            if longestSide >= 600 { return "720" }
-            return "480"
+            return "original"
+        }
+
+        /// The tier that reproduces stored dimensions: 480p/720p are
+        /// recognised by their short side, the rest by longest side.
+        static func tier(forWidth width: Int, height: Int) -> String {
+            let short = min(width, height)
+            if (short == 480 || short == 720),
+               ratio(forWidth: width, height: height) != nil {
+                return String(short)
+            }
+            return tier(forLongestSide: max(width, height))
         }
 
         /// The display size for an image node holding a real picture:

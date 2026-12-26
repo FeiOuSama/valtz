@@ -2783,10 +2783,8 @@ private struct CanvasGenerationInspector: View {
             tier = "1k"
             selectedTier = tier
         }
-        guard let longestSide = CanvasGraph.CanvasNodeAspect
-            .longestSide(forTier: tier) else { return }
-        let dims = CanvasGraph.CanvasNodeAspect.dimensions(
-            ratio: (entry.width, entry.height), longestSide: longestSide)
+        guard let dims = CanvasGraph.CanvasNodeAspect.dimensions(
+            ratio: (entry.width, entry.height), tier: tier) else { return }
         model.setCanvasGeneration(gen.id,
                                   ["width": dims.width, "height": dims.height])
     }
@@ -2801,10 +2799,8 @@ private struct CanvasGenerationInspector: View {
         guard let label = selectedRatioLabel, label != "follow",
               let entry = CanvasGraph.CanvasNodeAspect.ratios.first(
                   where: { $0.label == label }),
-              let longestSide = CanvasGraph.CanvasNodeAspect
-                  .longestSide(forTier: tier) else { return }
-        let dims = CanvasGraph.CanvasNodeAspect.dimensions(
-            ratio: (entry.width, entry.height), longestSide: longestSide)
+              let dims = CanvasGraph.CanvasNodeAspect.dimensions(
+                  ratio: (entry.width, entry.height), tier: tier) else { return }
         model.setCanvasGeneration(gen.id,
                                   ["width": dims.width, "height": dims.height])
     }
@@ -3470,11 +3466,11 @@ private struct CanvasGenerationInspector: View {
                 where: { $0.width == ratio.0 && $0.height == ratio.1 }) {
             selectedRatioLabel = entry.label
             selectedTier = CanvasGraph.CanvasNodeAspect.tier(
-                forLongestSide: max(gen.width, gen.height))
+                forWidth: gen.width, height: gen.height)
         } else {
             selectedRatioLabel = nil
             selectedTier = CanvasGraph.CanvasNodeAspect.tier(
-                forLongestSide: max(gen.width, gen.height))
+                forWidth: gen.width, height: gen.height)
         }
         adoptPromptSnapshot(promptSnapshot(for: gen))
     }
