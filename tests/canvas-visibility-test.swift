@@ -87,6 +87,47 @@ struct CanvasVisibilityTests {
                 && CanvasGraph.reordered(["a"], from: 0, to: 0) == ["a"],
               "dragging a reference moves it into the dropped slot")
 
+        // Core's generate nodes and assets are authoritative: the board
+        // view state reconciles against them so deleted data never leaves
+        // ghost cards, stale hidden IDs or dangling manual edges behind.
+        var board = CanvasBoardViewState(
+            cards: [.asset("pic", at: .zero),
+                    .asset("spare", at: .zero),
+                    .generation("g1", at: .zero),
+                    .generation("gone", at: .zero),
+                    .asset("gone-asset", at: .zero)],
+            manualEdges: [
+                CanvasEdge(id: "e2", from: "asset:gone-asset",
+                           to: "gen:g1", role: "manual"),
+            ],
+            visibility: CanvasVisibilityState(savedIDs: ["g1", "other"],
+                                              removedNodeIDs: ["asset:spare"]))
+        board.reconcile(generationIDs: ["g1"], assetIDs: ["pic", "spare"])
+        check(board.cards.map(\.id).sorted() == ["asset:pic", "gen:g1"]
+                && board.manualEdges.isEmpty
+                && board.visibility.serializedIDs == ["g1"]
+                && board.visibility.serializedRemovedNodeIDs
+                    == ["asset:spare"],
+              "reconciling view state against Core drops ghost cards, "
+              + "hidden IDs for deleted generations and dangling edges")
+        board.reconcile(generationIDs: ["g1"], assetIDs: ["pic"])
+        check(board.visibility.serializedRemovedNodeIDs == [],
+              "removal marks for deleted assets are pruned")
+        board.visibility.restore("g1")
+        let visible = board.visibleNodes(generations: [
+            TestGeneration(id: "g1", refs: ["pic"])
+        ])
+        check(visible.count == 2
+                && visible.contains { $0.id == "asset:pic" }
+                && visible.contains { $0.id == "gen:g1" },
+              "visible nodes are the reconciled board minus hidden cards")
+        let boardEdges = board.visibleEdges(generations: [
+            TestGeneration(id: "g1", refs: ["pic"])
+        ])
+        check(boardEdges.count == 1 && boardEdges[0].from == "asset:pic"
+                && boardEdges[0].to == "gen:g1",
+              "only edges whose endpoints are both visible survive")
+
         let squareSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
             pixelWidth: 1024, pixelHeight: 1024)
         let wideSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(

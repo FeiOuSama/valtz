@@ -124,14 +124,27 @@ final class AppModel: TuningHost {
     // Canvas (Views/CanvasView): a freeform workbench over the project's
     // assets and generate_nodes. Positions and manual edges are view
     // state; generation data stays in the core.
-    var canvasNodes: [CanvasNode] = []
-    var canvasManualEdges: [CanvasEdge] = []
+    /// One stored view-state projection. These forwarding properties keep
+    /// existing call sites, while every read of the board goes through a
+    /// single reconciled state.
+    var canvasBoardState = CanvasBoardViewState()
+    var canvasNodes: [CanvasNode] {
+        get { canvasBoardState.cards }
+        set { canvasBoardState.cards = newValue }
+    }
+    var canvasManualEdges: [CanvasEdge] {
+        get { canvasBoardState.manualEdges }
+        set { canvasBoardState.manualEdges = newValue }
+    }
+    var canvasVisibility: CanvasVisibilityState {
+        get { canvasBoardState.visibility }
+        set { canvasBoardState.visibility = newValue }
+    }
     var canvasGenerateNodes: [GenerateNodeDTO] = []
     /// A newly created prompt whose first link failed. Reuse it on the next
     /// commit instead of leaving an unlinked asset and creating another.
     @ObservationIgnored var canvasPendingPromptAssets:
         [String: CanvasPromptEdit.PendingAsset] = [:]
-    var canvasVisibility = CanvasVisibilityState()
     var canvasZoom: CGFloat = 1
     var canvasOffset: CGPoint = .zero
     var canvasSelected: Set<String> = []
@@ -140,6 +153,7 @@ final class AppModel: TuningHost {
     var canvasConnectionDrop: CanvasConnectionDrop?
     var canvasViewportSize: CGSize = .zero
     @ObservationIgnored var canvasLoadedProject: String?
+    @ObservationIgnored var canvasAtlasLoaded = false
     @ObservationIgnored var canvasSuspended = false
     @ObservationIgnored var canvasGenerationPositions: [String: CGPoint] = [:]
     /// Manual edges detached while their generation endpoint is absent.

@@ -4,50 +4,6 @@ import UniformTypeIdentifiers
 
 // MARK: - Canvas data
 
-enum CanvasNodeKind: String, Codable {
-    case asset
-    case prompt
-    case generation
-    case group
-}
-
-struct CanvasNode: Identifiable, Hashable {
-    let id: String
-    var kind: CanvasNodeKind
-    var assetId: String?
-    var generateNodeId: String?
-    var title: String
-    var position: CGPoint
-    var size: CGSize
-
-    static func asset(_ assetId: String, at position: CGPoint) -> CanvasNode {
-        CanvasNode(id: "asset:\(assetId)", kind: .asset, assetId: assetId,
-                   generateNodeId: nil, title: "", position: position,
-                   size: CGSize(width: 240, height: 150))
-    }
-
-    static func prompt(_ assetId: String, at position: CGPoint) -> CanvasNode {
-        CanvasNode(id: "prompt:\(assetId)", kind: .prompt, assetId: assetId,
-                   generateNodeId: nil, title: "", position: position,
-                   size: CGSize(width: 260, height: 160))
-    }
-
-    static func generation(_ generateNodeId: String, at position: CGPoint)
-        -> CanvasNode {
-        CanvasNode(id: "gen:\(generateNodeId)", kind: .generation,
-                   assetId: nil, generateNodeId: generateNodeId, title: "",
-                   position: position,
-                   size: CGSize(width: 280, height: 180))
-    }
-
-    static func group(at position: CGPoint) -> CanvasNode {
-        CanvasNode(id: "group:\(UUID().uuidString)", kind: .group,
-                   assetId: nil, generateNodeId: nil, title: String(localized: "Group"),
-                   position: position,
-                   size: CGSize(width: 300, height: 180))
-    }
-}
-
 struct CanvasConnectionDraft: Hashable {
     let from: String
     var current: CGPoint
@@ -67,14 +23,12 @@ extension AppModel {
     /// The viewport size belongs to the window and is deliberately kept.
     func resetCanvasForProject() {
         leaveCanvas(persist: false)
-        canvasNodes = []
+        canvasBoardState = CanvasBoardViewState()
         canvasGenerationPositions = [:]
         canvasDetachedManualEdges = []
         canvasPersistedState = nil
-        canvasManualEdges = []
         canvasGenerateNodes = []
         canvasPendingPromptAssets = [:]
-        canvasVisibility = CanvasVisibilityState()
         canvasZoom = 1
         canvasOffset = .zero
         canvasSelected = []
@@ -82,6 +36,7 @@ extension AppModel {
         canvasConnecting = nil
         canvasConnectionDrop = nil
         canvasLoadedProject = nil
+        canvasAtlasLoaded = false
         canvasSuspended = false
     }
 
@@ -147,7 +102,7 @@ extension AppModel {
                                   assetID: $0.assetId)
             },
             generations: canvasGenerateNodes,
-            existingEdges: canvasDerivedEdges() + canvasManualEdges)
+            existingEdges: canvasVisibleEdges)
     }
 
     /// The candidate under the dragged pin, if any: the drop lands there.
@@ -283,14 +238,13 @@ extension AppModel {
             let previousEdges = canvasManualEdges
             var savedCanvasMatchesPrevious = false
             canvasLoadedProject = projectId
+            canvasAtlasLoaded = false
             canvasPersistedState = nil
             if projectChanged {
                 canvasGenerationPositions = [:]
                 canvasDetachedManualEdges = []
             }
-            canvasNodes = []
-            canvasManualEdges = []
-            canvasVisibility = CanvasVisibilityState()
+            canvasBoardState = CanvasBoardViewState()
             if projectChanged { canvasSelected = [] }
             canvasZoom = 1
             canvasOffset = .zero
@@ -303,11 +257,13 @@ extension AppModel {
                 savedCanvasMatchesPrevious =
                     Set(loadedNodes) == Set(previousNodes)
                     && Set(loadedEdges) == Set(previousEdges)
-                canvasNodes = loadedNodes
-                canvasManualEdges = loadedEdges
-                canvasVisibility = CanvasVisibilityState(
-                    savedIDs: saved["hiddenGenerations"] as? [String] ?? [],
-                    removedNodeIDs: saved["removedNodes"] as? [String] ?? [])
+                canvasBoardState = CanvasBoardViewState(
+                    cards: loadedNodes,
+                    manualEdges: loadedEdges,
+                    visibility: CanvasVisibilityState(
+                        savedIDs: saved["hiddenGenerations"] as? [String] ?? [],
+                        removedNodeIDs: saved["removedNodes"]
+                            as? [String] ?? []))
                 let zoom = CGFloat((saved["zoom"] as? NSNumber)?.doubleValue ?? 1)
                 canvasZoom = zoom.isFinite ? min(2.5, max(0.1, zoom)) : 1
                 if let o = saved["offset"] as? [Double], o.count == 2 {
@@ -358,6 +314,7 @@ extension AppModel {
                   let graph = got.graph else { return }
             if self.adoptExternalCanvasIfNeeded() { return }
             self.canvasGenerateNodes = graph.nodes.compactMap(\.generate)
+            self.canvasAtlasLoaded = true
             self.syncCanvasNodesFromGenerateNodes()
         }
     }
@@ -521,16 +478,15 @@ extension AppModel {
     }
 
     var canvasVisibleNodes: [CanvasNode] {
-        canvasNodes.filter { node in
-            if node.kind == .prompt,
-               CanvasGraph.isEmbeddedPrompt(node.assetId,
-                                            generations: canvasGenerateNodes) {
-                return false
-            }
-            let generationID = node.kind == .generation ? node.generateNodeId : nil
-            return canvasVisibility.isVisible(generationID: generationID)
-                && !canvasVisibility.isNodeRemoved(node.id)
-        }
+        canvasBoardState.visibleNodes(generations: canvasGenerateNodes)
+    }
+
+    /// All edges drawn on the board: derived data flow plus visible
+    /// manual connections, from one projection.
+    var canvasVisibleEdges: [CanvasEdge] {
+        canvasBoardState.visibleEdges(
+            generations: canvasGenerateNodes,
+            roleForReference: { canvasRole(assetId: $1, in: $0) })
     }
 
     func canvasVisibleNode(id: String) -> CanvasNode? {
@@ -638,8 +594,50 @@ extension AppModel {
         // remain in persisted state for compatibility, but are hidden by
         // canvasVisibleNodes and never auto-created here.
         rememberCanvasGenerationPositions()
-        canvasVisibility.reconcile(
-            availableIDs: Set(canvasGenerateNodes.map(\.id)))
+        // Reconcile the view projection against authoritative Core data
+        // once, before materialising any card.
+        let live = Set(canvasGenerateNodes.map(\.id))
+        let assetIDs = Set(assets.map(\.id))
+        // Reconcile only once Core's atlas has actually arrived: before
+        // that, both sets are empty by loading order and would erase a
+        // valid saved board.
+        var staleCardIDs: Set<String> = []
+        if canvasAtlasLoaded {
+            staleCardIDs = Set(canvasBoardState.cards.filter { node in
+                switch node.kind {
+                case .generation:
+                    return node.generateNodeId.map { !live.contains($0) }
+                        ?? true
+                case .asset, .prompt:
+                    return node.assetId.map { !assetIDs.contains($0) } ?? true
+                case .group:
+                    return false
+                }
+            }.map(\.id))
+            let staleEdges = canvasManualEdges.filter {
+                staleCardIDs.contains($0.from) || staleCardIDs.contains($0.to)
+            }
+            canvasDetachedManualEdges.append(contentsOf: staleEdges.filter {
+                !canvasDetachedManualEdges.contains($0)
+            })
+            canvasBoardState.reconcile(generationIDs: live, assetIDs: assetIDs)
+        }
+        let removedGenerationIDs = staleCardIDs.filter { $0.hasPrefix("gen:") }
+        if !removedGenerationIDs.isEmpty {
+            if let draft = canvasConnecting,
+               removedGenerationIDs.contains(draft.from) {
+                canvasConnecting = nil
+            }
+            let removedSelection = canvasSelected.intersection(
+                removedGenerationIDs)
+            canvasSelected.subtract(removedGenerationIDs)
+            if !removedSelection.isEmpty,
+               !canvasSelected.contains(where: {
+                   canvasNode(id: $0)?.kind == .generation
+               }) {
+                canvasInspectorOpen = false
+            }
+        }
         for gen in canvasGenerateNodes {
             guard !canvasVisibility.isHidden(gen.id) else { continue }
             if canvasNode(id: "gen:\(gen.id)") == nil {
@@ -668,40 +666,8 @@ extension AppModel {
                 }
             }
         }
-        let live = Set(canvasGenerateNodes.map(\.id))
         canvasPendingPromptAssets = canvasPendingPromptAssets.filter {
             live.contains($0.key)
-        }
-        let removedGenerationIDs = Set(canvasNodes.filter {
-            $0.kind == .generation &&
-                ($0.generateNodeId.map { !live.contains($0) } ?? true)
-        }.map(\.id))
-        if !removedGenerationIDs.isEmpty {
-            if let draft = canvasConnecting,
-               removedGenerationIDs.contains(draft.from) {
-                canvasConnecting = nil
-            }
-            let removedSelection = canvasSelected.intersection(
-                removedGenerationIDs)
-            canvasSelected.subtract(removedGenerationIDs)
-            if !removedSelection.isEmpty,
-               !canvasSelected.contains(where: {
-                   canvasNode(id: $0)?.kind == .generation
-               }) {
-                canvasInspectorOpen = false
-            }
-        }
-        canvasNodes.removeAll { removedGenerationIDs.contains($0.id) }
-        let detachedEdges = canvasManualEdges.filter {
-            removedGenerationIDs.contains($0.from)
-                || removedGenerationIDs.contains($0.to)
-        }
-        canvasDetachedManualEdges.append(contentsOf: detachedEdges.filter {
-            !canvasDetachedManualEdges.contains($0)
-        })
-        canvasManualEdges.removeAll {
-            removedGenerationIDs.contains($0.from)
-                || removedGenerationIDs.contains($0.to)
         }
         let nodeIDs = Set(canvasNodes.map(\.id))
         canvasDetachedManualEdges.removeAll { edge in
@@ -1633,16 +1599,8 @@ extension AppModel {
     }
 
     func canvasDerivedEdges() -> [CanvasEdge] {
-        let visibleAssets = Set(canvasVisibleNodes.compactMap { node -> String? in
-            guard node.kind == .asset, let assetId = node.assetId else {
-                return nil
-            }
-            return assetId
-        })
-        return CanvasGraph.derivedEdges(
+        canvasBoardState.derivedEdges(
             generations: canvasGenerateNodes,
-            isHidden: { canvasVisibility.isHidden($0) },
-            visibleAssets: visibleAssets,
             roleForReference: { canvasRole(assetId: $1, in: $0) })
     }
 }
@@ -2289,7 +2247,7 @@ struct CanvasView: View {
 
     private func edgesLayer(_ size: CGSize) -> some View {
         Canvas { context, _ in
-            for edge in model.canvasDerivedEdges() + model.canvasManualEdges {
+            for edge in model.canvasVisibleEdges {
                 guard let from = model.canvasVisibleNode(id: edge.from),
                       let to = model.canvasVisibleNode(id: edge.to) else { continue }
                 let a = nodeRect(from)

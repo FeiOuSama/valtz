@@ -1,0 +1,136 @@
+import CoreGraphics
+import Foundation
+
+/// The kinds of card the infinite canvas can hold. Groups exist only in
+/// view state; assets, prompts and generations mirror authoritative data.
+enum CanvasNodeKind: String, Codable {
+    case asset
+    case prompt
+    case generation
+    case group
+}
+
+struct CanvasNode: Identifiable, Hashable {
+    let id: String
+    var kind: CanvasNodeKind
+    var assetId: String?
+    var generateNodeId: String?
+    var title: String
+    var position: CGPoint
+    var size: CGSize
+
+    static func asset(_ assetId: String, at position: CGPoint) -> CanvasNode {
+        CanvasNode(id: "asset:\(assetId)", kind: .asset, assetId: assetId,
+                   generateNodeId: nil, title: "", position: position,
+                   size: CGSize(width: 240, height: 150))
+    }
+
+    static func prompt(_ assetId: String, at position: CGPoint) -> CanvasNode {
+        CanvasNode(id: "prompt:\(assetId)", kind: .prompt, assetId: assetId,
+                   generateNodeId: nil, title: "", position: position,
+                   size: CGSize(width: 260, height: 160))
+    }
+
+    static func generation(_ generateNodeId: String, at position: CGPoint)
+        -> CanvasNode {
+        CanvasNode(id: "gen:\(generateNodeId)", kind: .generation,
+                   assetId: nil, generateNodeId: generateNodeId, title: "",
+                   position: position,
+                   size: CGSize(width: 280, height: 180))
+    }
+
+    static func group(at position: CGPoint) -> CanvasNode {
+        CanvasNode(id: "group:\(UUID().uuidString)", kind: .group,
+                   assetId: nil, generateNodeId: nil, title: String(localized: "Group"),
+                   position: position,
+                   size: CGSize(width: 300, height: 180))
+    }
+}
+
+/// The canvas's entire view state in one place. Core's generate nodes and
+/// assets are the single source of truth for what exists; this struct holds
+/// only how those things appear on the board (positions, titles, hidden and
+/// removed marks, manual edges). Every read of visible cards or edges goes
+/// through its projection so the two sides can never drift.
+struct CanvasBoardViewState: Equatable {
+    var cards: [CanvasNode] = []
+    var manualEdges: [CanvasEdge] = []
+    var visibility = CanvasVisibilityState()
+
+    /// Drop cards, hidden/removed marks and manual edges whose backing
+    /// data no longer exists in Core. Groups live only here and survive.
+    mutating func reconcile(generationIDs: Set<String>,
+                            assetIDs: Set<String>) {
+        visibility.reconcile(availableIDs: generationIDs)
+        visibility.pruneRemoved(availableAssetIDs: assetIDs)
+        cards.removeAll { node in
+            if visibility.isNodeRemoved(node.id) { return true }
+            switch node.kind {
+            case .generation:
+                return node.generateNodeId.map { !generationIDs.contains($0) }
+                    ?? true
+            case .asset, .prompt:
+                return node.assetId.map { !assetIDs.contains($0) } ?? true
+            case .group:
+                return false
+            }
+        }
+        let live = Set(cards.map(\.id))
+        manualEdges.removeAll {
+            !live.contains($0.from) || !live.contains($0.to)
+        }
+    }
+
+    /// The cards that are actually on the board: reconciled cards minus
+    /// hidden generations, removed cards and prompts embedded in a node.
+    func visibleNodes<G: CanvasGenerateGraphNode>(
+        generations: [G]) -> [CanvasNode] {
+        cards.filter { node in
+            if node.kind == .prompt,
+               CanvasGraph.isEmbeddedPrompt(node.assetId,
+                                            generations: generations) {
+                return false
+            }
+            if node.kind == .generation,
+               visibility.isVisible(generationID: node.generateNodeId)
+                   == false {
+                return false
+            }
+            return !visibility.isNodeRemoved(node.id)
+        }
+    }
+
+    /// Edges derived from Core's generate nodes and the visible asset
+    /// cards. The single source of truth for data-flow edges.
+    func derivedEdges<G: CanvasGenerateGraphNode>(
+        generations: [G],
+        roleForReference: (G, String) -> String? = { _, _ in nil }
+    ) -> [CanvasEdge] {
+        let visible = visibleNodes(generations: generations)
+        let assetCards = Set(visible.compactMap { node -> String? in
+            guard node.kind == .asset, let assetId = node.assetId else {
+                return nil
+            }
+            return assetId
+        })
+        return CanvasGraph.derivedEdges(
+            generations: generations,
+            isHidden: visibility.isHidden,
+            visibleAssets: assetCards,
+            roleForReference: roleForReference)
+    }
+
+    /// Derived edges plus manual board edges, restricted to endpoints
+    /// that are actually visible.
+    func visibleEdges<G: CanvasGenerateGraphNode>(
+        generations: [G],
+        roleForReference: (G, String) -> String? = { _, _ in nil }
+    ) -> [CanvasEdge] {
+        let visibleIDs = Set(visibleNodes(generations: generations).map(\.id))
+        return derivedEdges(generations: generations,
+                            roleForReference: roleForReference)
+            + manualEdges.filter {
+                visibleIDs.contains($0.from) && visibleIDs.contains($0.to)
+            }
+    }
+}

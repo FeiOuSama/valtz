@@ -46,4 +46,20 @@ struct CanvasVisibilityState: Equatable {
     mutating func reconcile(availableIDs: Set<String>) {
         hiddenIDs.formIntersection(availableIDs)
     }
+
+    /// Removed asset/prompt cards whose backing data is gone no longer
+    /// need their removal mark; a later re-import should show them.
+    mutating func pruneRemoved(availableAssetIDs: Set<String>) {
+        removedNodeIDs = removedNodeIDs.filter { id in
+            let raw: String
+            if id.hasPrefix("asset:") {
+                raw = String(id.dropFirst(6))
+            } else if id.hasPrefix("prompt:") {
+                raw = String(id.dropFirst(7))
+            } else {
+                return false
+            }
+            return availableAssetIDs.contains(raw)
+        }
+    }
 }
