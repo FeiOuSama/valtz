@@ -7805,6 +7805,26 @@
         }
       }
     },
+    "%d upstream generations" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "上游 %d 个生成节点"
+          }
+        }
+      }
+    },
+    "Branch from this result" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "从此结果新建分支"
+          }
+        }
+      }
+    },
     "B" : {
       "localizations" : {
         "zh-Hans" : {

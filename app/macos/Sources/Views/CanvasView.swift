@@ -1685,6 +1685,26 @@ extension AppModel {
             keyframes: gen.extra?.keyframes)
     }
 
+    /// Upstream generating nodes that produced the references feeding
+    /// this node's main result.
+    func canvasLineage(for gen: GenerateNodeDTO) -> [String] {
+        guard let main = canvasGenerationDisplayAsset(gen) else { return [] }
+        return CanvasGraph.lineage(
+            assetID: main, hosts: canvasGenerateNodes).filter { $0 != gen.id }
+    }
+
+    /// Grow a new generation downstream of one specific batch result,
+    /// rather than always the node's picked main display.
+    func canvasBranchFromResult(_ gen: GenerateNodeDTO, assetID: String) {
+        guard let source = canvasNode(id: "gen:\(gen.id)"),
+              let newID = addCanvasNode(
+                  kind: .generation, target: gen.target,
+                  at: CGPoint(x: source.position.x + 360,
+                              y: source.position.y + 240))
+        else { return }
+        connectCanvas(from: "asset:\(assetID)", to: newID)
+    }
+
     func canvasRole(assetId: String, in gen: GenerateNodeDTO) -> String? {
         let intent = canvasGenerationIntent(gen)
         if intent.promptSlot == assetId { return "prompt" }
@@ -1707,6 +1727,13 @@ extension AppModel {
 }
 
 extension GenerateNodeDTO: CanvasConnectionGeneration {}
+
+extension GenerateNodeDTO: CanvasResultHost {
+    var resultAssets: [String] {
+        started?.assets ?? (started?.asset.map { [$0] } ?? [])
+    }
+    var primaryAsset: String? { primary ?? started?.asset }
+}
 
 extension GenerateNodeDTO: CanvasGenerateGraphNode {
     /// The main display: the picked result, else the first made.
@@ -2059,6 +2086,13 @@ struct CanvasView: View {
                                 }
                             }
                             .buttonStyle(.plain)
+                            .contextMenu {
+                                Button(String(localized:
+                                    "Branch from this result")) {
+                                    model.canvasBranchFromResult(
+                                        gen, assetID: assetId)
+                                }
+                            }
                         }
                     }
                 }
@@ -3382,6 +3416,14 @@ private struct CanvasGenerationInspector: View {
                                 .font(.caption.weight(.semibold))
                             if let cost = effectiveCostSummary {
                                 Text(cost)
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
+                            let upstream = model.canvasLineage(for: gen).count
+                            if upstream > 0 {
+                                Text(String(format:
+                                    String(localized: "%d upstream generations"),
+                                    upstream))
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }

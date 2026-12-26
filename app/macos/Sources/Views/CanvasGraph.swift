@@ -86,6 +86,23 @@ struct CanvasOperation: Equatable {
         symbol: "waveform", target: "audio")
 }
 
+/// A generation whose batch results are known, for lineage indexing.
+protocol CanvasResultHost {
+    var id: String { get }
+    var resultAssets: [String] { get }
+    var primaryAsset: String? { get }
+    var refs: [String] { get }
+}
+
+/// One produced asset with its generating node and primary mark.
+struct CanvasResultAsset: Equatable, Identifiable {
+    var id: String { assetID }
+    let assetID: String
+    let generatorID: String
+    let isPrimary: Bool
+    let position: Int
+}
+
 /// Transient state for a double-click on empty canvas. The screen location
 /// anchors the picker; the world location is used when a node is chosen.
 struct CanvasBlankCanvasInteraction: Equatable {
@@ -111,6 +128,41 @@ struct CanvasBlankCanvasInteraction: Equatable {
 }
 
 enum CanvasGraph {
+    /// Every produced result in order, tied to its generating node.
+    static func resultAssets<H: CanvasResultHost>(
+        from hosts: [H]) -> [CanvasResultAsset] {
+        var out: [CanvasResultAsset] = []
+        for host in hosts {
+            var seen: Set<String> = []
+            for (index, assetID) in host.resultAssets.enumerated()
+            where seen.insert(assetID).inserted {
+                let primary = host.primaryAsset
+                    ?? host.resultAssets.first
+                out.append(CanvasResultAsset(
+                    assetID: assetID, generatorID: host.id,
+                    isPrimary: assetID == primary, position: index))
+            }
+        }
+        return out
+    }
+
+    /// The chain of generating nodes upstream of `assetID`, nearest first.
+    static func lineage<H: CanvasResultHost>(
+        assetID: String, hosts: [H]) -> [String] {
+        var visited: Set<String> = []
+        var chain: [String] = []
+        func walk(_ asset: String) {
+            guard visited.insert(asset).inserted else { return }
+            guard let producer = hosts.first(where: {
+                $0.resultAssets.contains(asset)
+            }) else { return }
+            chain.append(producer.id)
+            for ref in producer.refs { walk(ref) }
+        }
+        walk(assetID)
+        return chain
+    }
+
     static func generationSlots(
         target: String,
         modelCapabilities: [String] = [],

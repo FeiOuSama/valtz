@@ -330,6 +330,27 @@ struct CanvasVisibilityTests {
                     target: "video", hasRefs: false) == "",
               "Auto resolves to its reference model only when references exist")
 
+        // Batch results and lineage are explicit graph facts: every result has
+        // a producing node, and any asset's upstream chain is traceable.
+        struct TestResultHost: CanvasResultHost {
+            let id: String
+            let resultAssets: [String]
+            let primaryAsset: String?
+            let refs: [String]
+        }
+        let hosts = [
+            TestResultHost(id: "g1", resultAssets: ["a", "b"],
+                           primaryAsset: "b", refs: []),
+            TestResultHost(id: "g2", resultAssets: ["c"],
+                           primaryAsset: nil, refs: ["b"]),
+        ]
+        let results = CanvasGraph.resultAssets(from: hosts)
+        check(results.map(\.assetID) == ["a", "b", "c"]
+                && results.first { $0.assetID == "b" }?.isPrimary == true
+                && CanvasGraph.lineage(assetID: "c", hosts: hosts)
+                    == ["g2", "g1"],
+              "results map to their producer and upstream lineage is traceable")
+
         let squareSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
             pixelWidth: 1024, pixelHeight: 1024)
         let wideSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
