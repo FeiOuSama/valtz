@@ -2743,6 +2743,7 @@ private struct CanvasGenerationInspector: View {
     @State private var transparentOn = false
     @State private var batchCount = 1
     @State private var countText = ""
+    @State private var draggingRef: Int?
     @State private var showRefPicker = false
     @State private var showSettingsPopover = false
 
@@ -3467,8 +3468,11 @@ private struct CanvasGenerationInspector: View {
                         index, assetId in
                         CanvasRefThumb(model: model, assetId: assetId,
                                        index: index,
-                                       generationID: gen.id,
-                                       frozen: frozen)
+                                       count: gen.refs.count,
+                                       draggingRef: $draggingRef) { from, to in
+                            model.reorderCanvasRefs(gen.id, CanvasGraph.reordered(
+                                gen.refs, from: from, to: to))
+                        }
                     }
                     Button {
                         showRefPicker = true
@@ -3640,67 +3644,65 @@ private struct CanvasPreviewThumb: View {
 }
 
 /// One reference in the expanded node's reference row: its thumbnail with
-/// a number badge, and the small reorder/remove controls below it.
+/// a number badge, draggable onto another reference to reorder them.
 private struct CanvasRefThumb: View {
     @Bindable var model: AppModel
     let assetId: String
     let index: Int
-    let generationID: String
-    let frozen: Bool
+    let count: Int
+    @Binding var draggingRef: Int?
+    let onReorder: (Int, Int) -> Void
     @State private var thumb: CGImage?
+    @State private var targetIndex: Int?
 
     var body: some View {
-        VStack(spacing: 2) {
-            ZStack(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Color.secondary.opacity(0.12))
-                    .overlay {
-                        if let thumb {
-                            Image(decorative: thumb, scale: 1)
-                                .resizable()
-                                .scaledToFill()
-                        } else {
-                            Image(systemName: "photo")
-                                .foregroundStyle(.secondary)
-                        }
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(Color.secondary.opacity(0.12))
+                .overlay {
+                    if let thumb {
+                        Image(decorative: thumb, scale: 1)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Image(systemName: "photo")
+                            .foregroundStyle(.secondary)
                     }
-                    .clipShape(RoundedRectangle(cornerRadius: 8,
-                                                style: .continuous))
-                Text("\(index + 1)")
-                    .font(.caption2.bold())
-                    .padding(.horizontal, 4)
-                    .padding(.vertical, 1)
-                    .background(Capsule().fill(Color.black.opacity(0.6)))
-                    .foregroundStyle(.white)
-            }
-            .frame(width: 48, height: 48)
-            HStack(spacing: 2) {
-                Button("↑") {
-                    guard index > 0 else { return }
-                    var refs = model.canvasGenerateNode(generationID)?.refs
-                        ?? []
-                    refs.swapAt(index, index - 1)
-                    model.reorderCanvasRefs(generationID, refs)
                 }
-                .disabled(frozen || index == 0)
-                Button("↓") {
-                    guard let refs = model.canvasGenerateNode(generationID)?.refs,
-                          index + 1 < refs.count else { return }
-                    var next = refs
-                    next.swapAt(index, index + 1)
-                    model.reorderCanvasRefs(generationID, next)
-                }
-                .disabled(frozen || index + 1 >= (model.canvasGenerateNode(
-                    generationID)?.refs.count ?? 0))
-                Button("×") {
-                    model.disconnectCanvas(from: "asset:\(assetId)",
-                                           to: "gen:\(generationID)")
-                }
-                .disabled(frozen)
-            }
-            .buttonStyle(.plain)
-            .font(.caption2)
+                .clipShape(RoundedRectangle(cornerRadius: 8,
+                                            style: .continuous))
+            Text("\(index + 1)")
+                .font(.caption2.bold())
+                .padding(.horizontal, 4)
+                .padding(.vertical, 1)
+                .background(Capsule().fill(Color.black.opacity(0.6)))
+                .foregroundStyle(.white)
         }
+        .frame(width: 48, height: 48)
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(Color.accentColor,
+                              lineWidth: draggingRef != nil
+                                && targetIndex == index ? 2 : 0)
+        }
+        .opacity(draggingRef == index ? 0.6 : 1)
+        // The horizontal ScrollView's pan competes with system drag-and-
+        // drop here: one high-priority gesture reads the horizontal
+        // displacement in thumbnail slots (48pt + 10pt spacing).
+        .highPriorityGesture(
+            DragGesture(minimumDistance: 6)
+                .onChanged { value in
+                    draggingRef = index
+                    let delta = Int((value.translation.width / 58).rounded())
+                    targetIndex = max(0, min(count - 1, index + delta))
+                }
+                .onEnded { _ in
+                    let target = targetIndex ?? index
+                    draggingRef = nil
+                    targetIndex = nil
+                    if target != index { onReorder(index, target) }
+                })
         .task(id: assetId) {
             guard let core = model.core, let project = model.projectId,
                   let asset = model.asset(id: assetId),

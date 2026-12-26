@@ -62,6 +62,17 @@ struct CanvasBlankCanvasInteraction: Equatable {
 }
 
 enum CanvasGraph {
+    /// Move `items[from]` into the slot at `to`, shifting everything
+    /// between; out-of-range or same-slot drags leave the order alone.
+    static func reordered<T>(_ items: [T], from: Int, to: Int) -> [T] {
+        guard items.indices.contains(from), items.indices.contains(to),
+              from != to else { return items }
+        var out = items
+        let moved = out.remove(at: from)
+        out.insert(moved, at: to)
+        return out
+    }
+
     /// Delete and Forward Delete are canvas commands only when no text field
     /// owns the keyboard. Keeping this decision pure makes the focus rule
     /// testable without AppKit.

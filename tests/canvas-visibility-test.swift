@@ -80,6 +80,13 @@ struct CanvasVisibilityTests {
                 && CanvasGraph.CanvasNodeAspect.tier(forLongestSide: 900) == "1k",
               "reference-resolution tiers map to longest sides and back")
 
+        check(CanvasGraph.reordered(["a", "b", "c"], from: 0, to: 2)
+                == ["b", "c", "a"]
+                && CanvasGraph.reordered(["a", "b", "c"], from: 2, to: 0)
+                    == ["c", "a", "b"]
+                && CanvasGraph.reordered(["a"], from: 0, to: 0) == ["a"],
+              "dragging a reference moves it into the dropped slot")
+
         let squareSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
             pixelWidth: 1024, pixelHeight: 1024)
         let wideSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
