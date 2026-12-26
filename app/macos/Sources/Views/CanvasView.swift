@@ -1248,6 +1248,18 @@ extension AppModel {
         }
     }
 
+    /// Stop a run in flight: cancel its job and return the node to a
+    /// draft, so the prompt and settings are editable again at once.
+    /// The engine has no true pause; stopping discards the partial.
+    func stopCanvasGeneration(_ nodeId: String) {
+        guard let core,
+              let started = canvasGenerateNode(nodeId)?.started else {
+            return
+        }
+        _ = core.cancel(job: started.job)
+        resetCanvasGeneration(nodeId)
+    }
+
     func startCanvasGeneration(_ nodeId: String) {
         guard let core, let projectId else { return }
         thawCanvasGeneration(nodeId)
@@ -2927,17 +2939,17 @@ private struct CanvasGenerationInspector: View {
                      arrowEdge: .top) {
                 settingsPopover
             }
-            if let progress = model.canvasGenerationProgress(gen) {
-                HStack(spacing: 6) {
-                    ProgressView()
-                        .progressViewStyle(.circular)
-                        .controlSize(.small)
-                    Text("\(Int(progress * 100))%")
-                        .font(.callout.weight(.semibold))
-                        .monospacedDigit()
+            if model.canvasGenerationProgress(gen) != nil {
+                // Progress lives on the node card; here, stop the run.
+                Button {
+                    model.stopCanvasGeneration(gen.id)
+                } label: {
+                    Image(systemName: "octagon.fill")
+                        .frame(width: 36, height: 36)
                 }
-                .frame(width: 36, height: 36)
-                .help(String(localized: "Generating"))
+                .buttonStyle(.borderedProminent)
+                .clipShape(Circle())
+                .help(String(localized: "Stop generation"))
             } else {
                 // Run again, not just once: a made node may be edited
                 // and run again. Duplicate stays beside it.
