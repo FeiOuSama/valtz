@@ -179,6 +179,22 @@ struct CanvasVisibilityTests {
                 && otherManual.relation == .manual,
               "one edge list keeps data-flow roles and drops duplicate manual edges")
 
+        // Overlays share one z-order table and one viewport-clamping rule, so
+        // focus/connection popovers never lose to other floating panels.
+        check(CanvasGeometry.overlayZIndex(.connectionList)
+                > CanvasGeometry.overlayZIndex(.generationPanel("g1"))
+                && CanvasGeometry.overlayZIndex(.generationPanel("g1"))
+                    > CanvasGeometry.overlayZIndex(.variants("g1"))
+                && CanvasGeometry.overlayZIndex(.variants("g1"))
+                    > CanvasGeometry.overlayZIndex(.nodePicker),
+              "connection list sits above the panel, then variants, then picker")
+        let overlayClamped = CanvasGeometry.clampedRect(
+            origin: CGPoint(x: 1100, y: -20),
+            size: CGSize(width: 260, height: 200),
+            viewport: CGSize(width: 1200, height: 800))
+        check(overlayClamped == CGRect(x: 932, y: 8, width: 260, height: 200),
+              "a floating overlay is clamped inside the viewport with an edge margin")
+
         let squareSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
             pixelWidth: 1024, pixelHeight: 1024)
         let wideSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(

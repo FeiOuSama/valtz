@@ -62,11 +62,9 @@ struct CanvasBlankCanvasInteraction: Equatable {
 
     func nodePickerOrigin(viewport: CGSize, pickerSize: CGSize) -> CGPoint? {
         guard let screenLocation = nodePickerScreenLocation else { return nil }
-        let maxX = max(0, viewport.width - pickerSize.width)
-        let maxY = max(0, viewport.height - pickerSize.height)
-        return CGPoint(
-            x: min(max(0, screenLocation.x), maxX),
-            y: min(max(0, screenLocation.y), maxY))
+        return CanvasGeometry.clampedRect(
+            origin: screenLocation, size: pickerSize,
+            viewport: viewport).origin
     }
 
     mutating func dismissNodePicker() {

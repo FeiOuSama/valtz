@@ -2021,8 +2021,10 @@ struct CanvasView: View {
                     if let draft = model.canvasConnecting {
                         connectingLine(from: draft)
                     }
-                    if blankCanvasInteraction.nodePickerScreenLocation != nil {
+                    if blankCanvasInteraction.nodePickerScreenLocation != nil,
+                       model.canvasConnectionDrop == nil {
                         nodePickerOverlay(proxy.size)
+                            .zIndex(CanvasGeometry.overlayZIndex(.nodePicker))
                     }
                     if let selected = selectedGenerationNode {
                         if model.canvasGenerationResults(
@@ -2030,12 +2032,18 @@ struct CanvasView: View {
                             generationVariantsOverlay(
                                 proxy.size, node: selected.node,
                                 gen: selected.gen)
+                                .zIndex(CanvasGeometry.overlayZIndex(
+                                    .variants(selected.node.id)))
                         }
                         generationPanelOverlay(proxy.size, node: selected.node,
                                                gen: selected.gen)
+                            .zIndex(CanvasGeometry.overlayZIndex(
+                                .generationPanel(selected.node.id)))
                     }
                     if model.canvasConnectionDrop != nil {
                         connectionListOverlay(proxy.size)
+                            .zIndex(CanvasGeometry.overlayZIndex(
+                                .connectionList))
                     }
                 }
                 .coordinateSpace(.named("canvas"))

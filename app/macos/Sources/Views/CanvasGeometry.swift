@@ -1,7 +1,40 @@
 import CoreGraphics
 
+/// Every floating view on the canvas, in one z-order vocabulary.
+enum CanvasOverlayKind: Hashable {
+    case nodePicker
+    case variants(String)
+    case generationPanel(String)
+    case connectionList
+}
+
 /// Pure coordinate conversions for the infinite canvas.
 enum CanvasGeometry {
+    static let overlayMargin: CGFloat = 8
+
+    /// Deterministic stacking order for canvas overlays. Modal-ish lists
+    /// sit above the generation panel, which sits above variant strips.
+    static func overlayZIndex(_ kind: CanvasOverlayKind) -> Double {
+        switch kind {
+        case .nodePicker: return 1
+        case .variants: return 2
+        case .generationPanel: return 3
+        case .connectionList: return 4
+        }
+    }
+
+    /// Keep a floating panel inside the viewport with an edge margin.
+    static func clampedRect(origin: CGPoint, size: CGSize,
+                            viewport: CGSize) -> CGRect {
+        let margin = overlayMargin
+        let maxX = Swift.max(margin, viewport.width - size.width - margin)
+        let maxY = Swift.max(margin, viewport.height - size.height - margin)
+        return CGRect(
+            origin: CGPoint(x: Swift.min(Swift.max(origin.x, margin), maxX),
+                            y: Swift.min(Swift.max(origin.y, margin), maxY)),
+            size: size)
+    }
+
     static func screenPoint(world: CGPoint, zoom: CGFloat, offset: CGPoint) -> CGPoint {
         CGPoint(x: world.x * zoom + offset.x,
                 y: world.y * zoom + offset.y)
@@ -41,10 +74,9 @@ enum CanvasGeometry {
         if x + listSize.width > viewport.width - 8 {
             x = anchorPin.x - listSize.width - 12
         }
-        x = max(8, x)
-        let y = min(max(8, anchorPin.y - listSize.height / 2),
-                    max(8, viewport.height - listSize.height - 8))
-        return CGPoint(x: x, y: y)
+        return clampedRect(
+            origin: CGPoint(x: x, y: anchorPin.y - listSize.height / 2),
+            size: listSize, viewport: viewport).origin
     }
 
     /// Find a free canvas position, preferring the current viewport. The
