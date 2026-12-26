@@ -3583,6 +3583,16 @@ private struct CanvasGenerationInspector: View {
                     }
                 }
             }
+            if let limits = model.canvasModelLimits[localModel],
+               selectedTier != "original",
+               !CanvasResolutionPolicy.tierFits(selectedTier, limits: limits),
+               let suggested = CanvasResolutionPolicy.recommendedTier(
+                   limits: limits) {
+                Text(String(format: String(localized: "Model prefers %@"),
+                            suggested))
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+            }
             if selectedRatioLabel == nil {
                 Text(String(localized: "Custom Size"))
                     .font(.subheadline.weight(.semibold))

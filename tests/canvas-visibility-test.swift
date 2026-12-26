@@ -303,6 +303,19 @@ struct CanvasVisibilityTests {
                 },
               "invalid keyframe inputs are flagged before a run starts")
 
+        // Model catalog limits guide the resolution tier without hiding user
+        // choice: a 32px-grid model with 1024 max does not fit 720p or 2k.
+        let fl2vaLimits = CanvasModelLimits(resolutions: [384, 512, 768, 1024],
+                                            align: 32, referenceShortEdge: nil)
+        check(CanvasResolutionPolicy.tierFits("1k", limits: fl2vaLimits)
+                && !CanvasResolutionPolicy.tierFits("720",
+                                                    limits: fl2vaLimits)
+                && !CanvasResolutionPolicy.tierFits("2k",
+                                                    limits: fl2vaLimits)
+                && CanvasResolutionPolicy.recommendedTier(
+                    limits: fl2vaLimits) == "1k",
+              "resolution guidance follows the model's grid and maximum")
+
         let squareSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
             pixelWidth: 1024, pixelHeight: 1024)
         let wideSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(

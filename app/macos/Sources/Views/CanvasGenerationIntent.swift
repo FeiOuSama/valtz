@@ -8,6 +8,42 @@ struct CanvasInputSlot: Equatable {
     let kind: String?
 }
 
+/// Resolution constraints of one catalog model (from engine.vpipe).
+struct CanvasModelLimits: Equatable, Decodable {
+    let resolutions: [Int]?
+    let align: Int
+    let referenceShortEdge: Int?
+}
+
+/// Guidance that keeps resolution tiers inside a model's grid and range
+/// without taking away the user's ability to choose a different size.
+enum CanvasResolutionPolicy {
+    static func dimensions(tier: String, ratio: (Int, Int) = (16, 9))
+        -> (width: Int, height: Int)? {
+        CanvasGraph.CanvasNodeAspect.dimensions(ratio: ratio, tier: tier)
+    }
+
+    static func tierFits(_ tier: String,
+                         limits: CanvasModelLimits?) -> Bool {
+        guard let dims = dimensions(tier: tier) else { return false }
+        guard let limits else { return true }
+        let align = max(1, limits.align)
+        guard dims.width % align == 0 && dims.height % align == 0
+        else { return false }
+        if let maxSide = limits.resolutions?.max(),
+           max(dims.width, dims.height) > maxSide + align {
+            return false
+        }
+        return true
+    }
+
+    static func recommendedTier(limits: CanvasModelLimits?) -> String? {
+        ["2k", "1.5k", "720", "1k", "480"].first {
+            tierFits($0, limits: limits)
+        }
+    }
+}
+
 /// A pre-flight problem with a generation's inputs. Codes are stable so
 /// the UI can explain them without re-implementing Core's rules.
 struct CanvasIntentIssue: Equatable {

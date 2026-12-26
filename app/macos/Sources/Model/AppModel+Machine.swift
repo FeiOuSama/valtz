@@ -11,12 +11,43 @@ import UniformTypeIdentifiers
 extension AppModel {
     // MARK: - Machine and models
 
+    /// The resolution constraints nested under `engine.vpipe` in the
+    /// catalog JSON, keyed by model id.
+    private struct CatalogLimitsEntry: Decodable {
+        struct Engine: Decodable {
+            struct Vpipe: Decodable {
+                let resolutions: [Int]?
+                let align: Int?
+                let referenceShortEdge: Int?
+            }
+            let vpipe: Vpipe?
+        }
+        let id: String
+        let engine: Engine?
+    }
+
+    func refreshCatalogLimits() {
+        guard let core else { return }
+        let entries = DTO.decode([CatalogLimitsEntry].self,
+                                 core.catalogJSON()) ?? []
+        var limits: [String: CanvasModelLimits] = [:]
+        for entry in entries {
+            guard let vpipe = entry.engine?.vpipe else { continue }
+            limits[entry.id] = CanvasModelLimits(
+                resolutions: vpipe.resolutions,
+                align: vpipe.align ?? 16,
+                referenceShortEdge: vpipe.referenceShortEdge)
+        }
+        canvasModelLimits = limits
+    }
+
     func refreshMachine() {
         guard let core else { return }
         hardware = DTO.decode(HardwareInfo.self, core.hardwareJSON())
         capabilities = DTO.decode([CapabilityStatus].self,
                                   core.capabilitiesJSON()) ?? []
         catalog = DTO.decode([CatalogModel].self, core.catalogJSON()) ?? []
+        refreshCatalogLimits()
         paths = DTO.decode(PathsInfo.self, core.pathsJSON())
         refreshLocations()
         auto = DTO.decode([String: [String: AutoChoice]].self,

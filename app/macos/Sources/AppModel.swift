@@ -842,6 +842,8 @@ final class AppModel: TuningHost {
     var capabilities: [CapabilityStatus] = []
 
     var catalog: [CatalogModel] = []
+    /// Resolution grid and range per model, read from the raw catalog.
+    @ObservationIgnored var canvasModelLimits: [String: CanvasModelLimits] = [:]
 
     var engine = ""
 

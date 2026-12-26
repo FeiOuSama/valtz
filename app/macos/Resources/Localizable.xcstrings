@@ -4537,6 +4537,16 @@
         }
       }
     },
+    "Model prefers %@" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "此模型更适合 %@"
+          }
+        }
+      }
+    },
     "Makes" : {
       "localizations" : {
         "zh-Hans" : {
