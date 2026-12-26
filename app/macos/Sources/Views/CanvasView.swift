@@ -928,20 +928,41 @@ extension AppModel {
         let removesGeneration = existingIDs.contains {
             canvasNode(id: $0)?.kind == .generation
         }
+        var removedAssets: Set<String> = []
         for id in existingIDs {
             guard let node = canvasNode(id: id) else { continue }
             if canvasConnecting?.from == id {
                 canvasConnecting = nil
             }
             if node.kind == .generation, let gen = node.generateNodeId {
+                // Removing a connected card also takes its result out of
+                // other generations' references: leaving it in 参考内容
+                // would point at a card the user just deleted.
+                if let dto = canvasGenerateNode(gen),
+                   let made = canvasGenerationDisplayAsset(dto) {
+                    removedAssets.insert(made)
+                }
                 canvasVisibility.hide(gen)
                 canvasPendingPromptAssets.removeValue(forKey: gen)
                 continue
             }
+            if let assetID = node.assetId { removedAssets.insert(assetID) }
             canvasVisibility.removeNode(id)
             canvasNodes.removeAll { $0.id == id }
             canvasManualEdges.removeAll { $0.from == id || $0.to == id }
             canvasDetachedManualEdges.removeAll { $0.from == id || $0.to == id }
+        }
+        if let core, let projectId, !removedAssets.isEmpty {
+            for gen in canvasGenerateNodes
+            where !existingIDs.contains("gen:\(gen.id)") {
+                for assetID in gen.refs where removedAssets.contains(assetID) {
+                    thawCanvasGeneration(gen.id)
+                    let r = core.generateNode(project: projectId, "unlink",
+                                              ["node": gen.id,
+                                               "asset": assetID])
+                    if r.ok { adoptGenerateNodeReply(r) }
+                }
+            }
         }
         canvasSelected.subtract(existingIDs)
         if removesGeneration { canvasInspectorOpen = false }
