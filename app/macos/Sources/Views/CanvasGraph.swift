@@ -112,6 +112,8 @@ enum CanvasNodeAspect {
         /// first reference at its own size.
         static func longestSide(forTier tier: String) -> Int? {
             switch tier {
+            case "480": return 480
+            case "720": return 720
             case "1k": return 1024
             case "1.5k": return 1536
             case "2k": return 2048
@@ -122,7 +124,9 @@ enum CanvasNodeAspect {
         static func tier(forLongestSide longestSide: Int) -> String {
             if longestSide >= 1792 { return "2k" }
             if longestSide >= 1280 { return "1.5k" }
-            return "1k"
+            if longestSide >= 900 { return "1k" }
+            if longestSide >= 600 { return "720" }
+            return "480"
         }
 
         /// The display size for an image node holding a real picture:

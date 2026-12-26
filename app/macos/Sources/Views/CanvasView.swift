@@ -2737,7 +2737,8 @@ private struct CanvasGenerationInspector: View {
     @State private var selectedFunction = "text"
     /// "follow", a CanvasGraph.CanvasNodeAspect ratio label, or nil (custom).
     @State private var selectedRatioLabel: String? = "follow"
-    /// "1k", "1.5k", "2k", or "original" (follow the first reference).
+    /// "480", "720", "1k", "1.5k", "2k", or "original" (follow the first
+    /// reference).
     @State private var selectedTier = "original"
     @State private var transparentOn = false
     @State private var batchCount = 1
@@ -3340,7 +3341,8 @@ private struct CanvasGenerationInspector: View {
                 .font(.subheadline.weight(.semibold))
                 .padding(.top, 4)
             HStack(spacing: 8) {
-                ForEach(["1k", "1.5k", "2k", "original"], id: \.self) {
+                ForEach(["480", "720", "1k", "1.5k", "2k", "original"],
+                        id: \.self) {
                     tier in
                     settingChip(
                         title: tier == "original"
