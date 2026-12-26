@@ -47,6 +47,51 @@ struct CanvasNode: Identifiable, Hashable {
     }
 }
 
+/// One reversible canvas edit: applying `before` undoes it, `after`
+/// redoes it.
+struct CanvasUndoRecord<State: Equatable>: Equatable {
+    let before: State
+    let after: State
+}
+
+/// Bounded undo/redo history for board snapshots. Recording an edit
+/// clears the redo branch, as in any command history.
+struct CanvasUndoStack<State: Equatable> {
+    private(set) var undoRecords: [CanvasUndoRecord<State>] = []
+    private(set) var redoRecords: [CanvasUndoRecord<State>] = []
+    let limit: Int
+
+    init(limit: Int = 50) { self.limit = limit }
+
+    mutating func record(before: State, after: State) {
+        guard before != after else { return }
+        undoRecords.append(CanvasUndoRecord(before: before, after: after))
+        if undoRecords.count > limit {
+            undoRecords.removeFirst(undoRecords.count - limit)
+        }
+        redoRecords.removeAll()
+    }
+
+    mutating func undoStep() -> CanvasUndoRecord<State>? {
+        guard let record = undoRecords.popLast() else { return nil }
+        redoRecords.append(record)
+        return record
+    }
+
+    mutating func redoStep() -> CanvasUndoRecord<State>? {
+        guard let record = redoRecords.popLast() else { return nil }
+        undoRecords.append(record)
+        return record
+    }
+}
+
+/// A reversible point on the canvas: view state plus authoritative ref
+/// order, so undoing a card removal or reference reorder restores both.
+struct CanvasBoardSnapshot: Equatable {
+    var boardState = CanvasBoardViewState()
+    var generationRefs: [String: [String]] = [:]
+}
+
 /// The canvas's entire view state in one place. Core's generate nodes and
 /// assets are the single source of truth for what exists; this struct holds
 /// only how those things appear on the board (positions, titles, hidden and

@@ -209,6 +209,16 @@ struct CanvasVisibilityTests {
                     == CGPoint(x: 592, y: 8),
               "visible cards stay put; only overflowing ones are clamped in")
 
+        // A bounded undo/redo history of board snapshots makes destructive
+        // canvas edits (hide, unlink, reorder) reversible.
+        var history = CanvasUndoStack<String>()
+        history.record(before: "a", after: "b")
+        history.record(before: "b", after: "c")
+        check(history.undoStep()?.before == "b"
+                && history.undoStep()?.before == "a"
+                && history.redoStep()?.after == "b",
+              "undo walks back through edits and redo returns forward")
+
         let squareSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
             pixelWidth: 1024, pixelHeight: 1024)
         let wideSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(

@@ -152,6 +152,9 @@ final class AppModel: TuningHost {
     var canvasConnecting: CanvasConnectionDraft?
     var canvasConnectionDrop: CanvasConnectionDrop?
     var canvasViewportSize: CGSize = .zero
+    @ObservationIgnored var canvasUndoHistory =
+        CanvasUndoStack<CanvasBoardSnapshot>()
+    @ObservationIgnored var canvasEditStart: CanvasBoardSnapshot?
     @ObservationIgnored var canvasLoadedProject: String?
     @ObservationIgnored var canvasAtlasLoaded = false
     @ObservationIgnored var canvasSuspended = false

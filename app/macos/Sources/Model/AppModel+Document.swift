@@ -908,6 +908,22 @@ extension AppModel {
         return true
     }
 
+    /// ⌘Z / ⇧⌘Z undo and redo canvas board edits (moves, hides,
+    /// unlinks and reference reordering). Text editing keeps its own undo.
+    func canvasUndoKey(_ e: NSEvent) -> Bool {
+        guard screen == .canvas, let w = e.window,
+              !(w is NSPanel), editorWindow == nil || w === editorWindow else {
+            return false
+        }
+        let fr = w.firstResponder
+        guard !(fr is NSText || fr is NSTextField) else { return false }
+        let mods = e.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            .subtracting([.numericPad, .function, .capsLock])
+        guard mods.contains(.command), e.keyCode == 6 else { return false }
+        if mods.contains(.shift) { canvasRedo() } else { canvasUndo() }
+        return true
+    }
+
     /// Watches the focus for the Edit menu: the text being edited -- its
     /// undo, after every event -- and a click away from it, which ends its
     /// editing as in any Mac app (⌘Z is the project's again).
@@ -968,6 +984,7 @@ extension AppModel {
                     // the stage's, out of sight, takes a key.
                     if self.screen != .editor {
                         return self.canvasEscapeKey(event)
+                            || self.canvasUndoKey(event)
                             || self.canvasDeleteKey(event)
                             || self.promptKey(event)
                             || self.atlasKey(event)

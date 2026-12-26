@@ -24,6 +24,8 @@ extension AppModel {
     func resetCanvasForProject() {
         leaveCanvas(persist: false)
         canvasBoardState = CanvasBoardViewState()
+        canvasUndoHistory = CanvasUndoStack<CanvasBoardSnapshot>()
+        canvasEditStart = nil
         canvasGenerationPositions = [:]
         canvasDetachedManualEdges = []
         canvasPersistedState = nil
@@ -55,6 +57,65 @@ extension AppModel {
         canvasConnecting = nil
         canvasConnectionDrop = nil
         canvasInspectorOpen = false
+    }
+
+    /// One reversible snapshot of the canvas: view state plus authoritative
+    /// reference order for every generation node.
+    func canvasSnapshot() -> CanvasBoardSnapshot {
+        var refs: [String: [String]] = [:]
+        for gen in canvasGenerateNodes { refs[gen.id] = gen.refs }
+        return CanvasBoardSnapshot(boardState: canvasBoardState,
+                                   generationRefs: refs)
+    }
+
+    /// Call before a user-initiated canvas edit; pairs with
+    /// `canvasCommitEdit()` so one gesture becomes one undo step.
+    func canvasBeginEdit() {
+        guard canvasEditStart == nil else { return }
+        canvasEditStart = canvasSnapshot()
+    }
+
+    func canvasCommitEdit() {
+        guard let before = canvasEditStart else { return }
+        canvasEditStart = nil
+        canvasUndoHistory.record(before: before, after: canvasSnapshot())
+    }
+
+    func applyCanvasSnapshot(_ snapshot: CanvasBoardSnapshot) {
+        canvasBoardState = snapshot.boardState
+        if let core, let projectId {
+            for gen in canvasGenerateNodes {
+                let target = snapshot.generationRefs[gen.id] ?? []
+                guard gen.refs != target else { continue }
+                for assetID in gen.refs where !target.contains(assetID) {
+                    _ = core.generateNode(project: projectId, "unlink",
+                                          ["node": gen.id,
+                                           "asset": assetID])
+                }
+                for assetID in target where !gen.refs.contains(assetID) {
+                    _ = core.generateNode(project: projectId, "link",
+                                          ["node": gen.id,
+                                           "asset": assetID])
+                }
+                if target.count > 1 {
+                    _ = core.generateNode(project: projectId, "order",
+                                          ["node": gen.id,
+                                           "refs": target])
+                }
+            }
+        }
+        refreshCanvasGenerateNodes()
+        persistCanvas()
+    }
+
+    func canvasUndo() {
+        guard let record = canvasUndoHistory.undoStep() else { return }
+        applyCanvasSnapshot(record.before)
+    }
+
+    func canvasRedo() {
+        guard let record = canvasUndoHistory.redoStep() else { return }
+        applyCanvasSnapshot(record.after)
     }
 
     /// Adopt external view-state changes before a background pan begins.
@@ -830,6 +891,7 @@ extension AppModel {
     /// position to use as the gesture's origin.
     func beginCanvasNodeDrag(_ id: String) -> CGPoint? {
         _ = adoptExternalCanvasIfNeeded()
+        canvasBeginEdit()
         return canvasNode(id: id)?.position
     }
 
@@ -893,6 +955,8 @@ extension AppModel {
         _ = adoptExternalCanvasIfNeeded()
         let existingIDs = ids.filter { canvasNode(id: $0) != nil }
         guard !existingIDs.isEmpty else { return }
+        canvasBeginEdit()
+        defer { canvasCommitEdit() }
         let removesGeneration = existingIDs.contains {
             canvasNode(id: $0)?.kind == .generation
         }
@@ -1013,6 +1077,8 @@ extension AppModel {
         _ = adoptExternalCanvasIfNeeded()
         guard fromId != toId, let target = canvasNode(id: toId),
               let core, let projectId else { return }
+        canvasBeginEdit()
+        defer { canvasCommitEdit() }
         if target.kind == .generation, let gen = target.generateNodeId {
             guard let assetId = canvasAssetId(forNode: fromId) else {
                 flash(String(localized: "Run the source node first"), level: .warning)
@@ -1044,6 +1110,8 @@ extension AppModel {
         _ = adoptExternalCanvasIfNeeded()
         guard let target = canvasNode(id: toId), let core, let projectId
         else { return }
+        canvasBeginEdit()
+        defer { canvasCommitEdit() }
         // A manual edge into a generation is board-only: remove it from
         // view state rather than trying to unlink a Core reference.
         if canvasVisibleEdges.first(where: {
@@ -1078,6 +1146,8 @@ extension AppModel {
 
     func reorderCanvasRefs(_ nodeId: String, _ refs: [String]) {
         guard let core, let projectId else { return }
+        canvasBeginEdit()
+        defer { canvasCommitEdit() }
         thawCanvasGeneration(nodeId)
         let r = core.generateNode(project: projectId, "order",
                                   ["node": nodeId, "refs": refs])
@@ -2433,6 +2503,7 @@ private struct CanvasNodeView: View {
                             to: CGPoint(
                                 x: start.x + value.translation.width / max(0.1, model.canvasZoom),
                                 y: start.y + value.translation.height / max(0.1, model.canvasZoom)))
+                        model.canvasCommitEdit()
                     }
                     dragStart = nil
                     model.persistCanvas()
