@@ -1429,6 +1429,7 @@ struct CanvasView: View {
     @State private var pinch: (zoom: CGFloat, offset: CGPoint, location: CGPoint)?
     @State private var showAssetPicker = false
     @State private var blankCanvasInteraction = CanvasBlankCanvasInteraction()
+    @State private var lastBlankTapAt: Date?
     @FocusState private var nodePickerFocused: Bool
 
     private var visibleNodes: [CanvasNode] {
@@ -1757,16 +1758,26 @@ struct CanvasView: View {
                         model.persistCanvas()
                     }
             )
-            .onTapGesture(count: 2) { location in
-                blankCanvasInteraction.doubleClick(
-                    screenLocation: location,
-                    worldLocation: model.canvasWorldPoint(forScreen: location))
-                nodePickerFocused = true
-            }
-            // A single click on empty canvas clears the selection, folding
-            // the selected node's prompt panel away.
-            .onTapGesture(count: 1) {
-                model.canvasSelected = []
+            // One tap handler, no count:1/count:2 pair: pairing them
+            // makes SwiftUI wait out the double-tap window before the
+            // single tap fires, so deselection (and re-selection)
+            // lagged. A tap clears the selection at once; a second
+            // tap soon after opens the node picker instead.
+            .onTapGesture { location in
+                let now = Date()
+                let isDoubleTap = lastBlankTapAt.map {
+                    now.timeIntervalSince($0) < 0.35
+                } ?? false
+                lastBlankTapAt = now
+                if isDoubleTap {
+                    blankCanvasInteraction.doubleClick(
+                        screenLocation: location,
+                        worldLocation: model.canvasWorldPoint(
+                            forScreen: location))
+                    nodePickerFocused = true
+                } else {
+                    model.canvasSelected = []
+                }
             }
             .overlay {
                 Canvas { context, _ in
@@ -1898,6 +1909,10 @@ private struct CanvasNodeView: View {
         }
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .animation(.snappy(duration: 0.2), value: displaySize)
+        // A single tap only: pairing it with a count:2 handler made
+        // SwiftUI wait out the double-tap window before selection
+        // landed, so the prompt panel trailed the click. The panel
+        // follows selection alone, so no double tap is needed.
         .onTapGesture {
             if let draft = model.canvasConnecting, draft.from != node.id {
                 model.connectCanvas(from: draft.from, to: node.id)
@@ -1906,12 +1921,9 @@ private struct CanvasNodeView: View {
                 let additive = model.canvasSelectionAdditive(
                     flags: NSEvent.modifierFlags)
                 model.selectCanvasNode(node.id, additive: additive)
-            }
-        }
-        .onTapGesture(count: 2) {
-            if node.kind == .generation {
-                model.canvasSelected = [node.id]
-                model.canvasInspectorOpen = true
+                if node.kind == .generation {
+                    model.canvasInspectorOpen = true
+                }
             }
         }
         .gesture(
