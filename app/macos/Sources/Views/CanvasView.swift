@@ -196,31 +196,6 @@ extension AppModel {
         connectCanvas(from: sourceID, to: newID)
     }
 
-    /// Every other visible node, for the released pin's list: the fresh
-    /// ones the pin can take first, then the ones already linked from it
-    /// (marked, not pickable again). Cards removed from the canvas are
-    /// hidden and stay out; so do nodes with no generation data.
-    func canvasConnectionListEntries(from sourceID: String)
-        -> [(node: CanvasNode, linked: Bool)] {
-        let fresh = canvasConnectionCandidates(from: sourceID)
-        let sourceAssetID = canvasAssetId(forNode: sourceID)
-        let edges = canvasDerivedEdges() + canvasManualEdges
-        return canvasVisibleNodes.compactMap { node -> (node: CanvasNode, linked: Bool)? in
-            guard node.id != sourceID else { return nil }
-            if fresh.contains(node.id) { return (node, false) }
-            let linkedFromAsset = sourceAssetID.map { id in
-                node.kind == .generation
-                    && node.generateNodeId.flatMap { canvasGenerateNode($0) }
-                        .map { $0.prompt == id || $0.refs.contains(id) }
-                        == true
-            } ?? false
-            let linked = edges.contains {
-                $0.from == sourceID && $0.to == node.id
-            } || linkedFromAsset
-            return linked ? (node, true) : nil
-        }
-    }
-
     /// Take a visible node from the released pin's list: connect the
     /// source to it.
     func canvasPickConnection(_ targetID: String) {
@@ -1763,18 +1738,22 @@ struct CanvasView: View {
     /// visible node the pin can take, followed by a row for each new
     /// generation kind that reads the source (image and video from a
     /// picture, for instance). Picking a row connects at once; tapping
-    /// the canvas cancels. Cards removed from the board stay out.
+    /// the canvas cancels. Already-linked and hidden cards stay out.
     private func connectionListOverlay(_ viewport: CGSize) -> some View {
         Group {
             if let drop = model.canvasConnectionDrop {
-                let entries = model.canvasConnectionListEntries(from: drop.from)
+                let candidates = model.canvasVisibleNodes.filter {
+                    model.canvasConnectionCandidates(from: drop.from)
+                        .contains($0.id)
+                }
                 let newTargets = model.canvasNewGenerationTargets(from: drop.from)
+                let showEmpty = candidates.isEmpty && newTargets.isEmpty
                 let listSize = CGSize(
                     width: 260,
                     height: min(380, max(
-                        120, 36 + entries.count * 44
-                            + (entries.isEmpty ? 36 : 0)
-                            + newTargets.count * 44 + 24)))
+                        96, 36 + candidates.count * 44
+                            + newTargets.count * 44
+                            + (showEmpty ? 36 : 0) + 12)))
                 let origin = CanvasGeometry.connectionListOrigin(
                     anchorPin: drop.at,
                     listSize: listSize, viewport: viewport)
@@ -1789,54 +1768,46 @@ struct CanvasView: View {
                             .font(.headline)
                             .padding(12)
                         Divider()
-                        ScrollView {
-                            VStack(spacing: 0) {
-                                ForEach(entries, id: \.node.id) { entry in
-                                    let node = entry.node
-                                    Button {
-                                        if !entry.linked {
+                        if !candidates.isEmpty {
+                            ScrollView {
+                                VStack(spacing: 0) {
+                                    ForEach(candidates) { node in
+                                        Button {
                                             model.canvasPickConnection(node.id)
-                                        }
-                                    } label: {
-                                        HStack(spacing: 10) {
-                                            Image(systemName: entry.linked
-                                                  ? "checkmark.circle"
-                                                  : connectionSymbol(
-                                                      for: node.kind))
-                                                .foregroundStyle(.secondary)
-                                            VStack(alignment: .leading,
-                                                   spacing: 1) {
-                                                Text(model.canvasNodeDisplayName(
-                                                    node))
-                                                    .lineLimit(1)
-                                                Text(model.canvasNodeKindDetail(
-                                                    node)
-                                                    + (entry.linked
-                                                        ? " · "
-                                                            + String(localized: "Connected")
-                                                        : ""))
-                                                    .font(.caption)
+                                        } label: {
+                                            HStack(spacing: 10) {
+                                                Image(systemName:
+                                                    connectionSymbol(
+                                                        for: node.kind))
                                                     .foregroundStyle(.secondary)
-                                                    .lineLimit(1)
+                                                VStack(alignment: .leading,
+                                                       spacing: 1) {
+                                                    Text(model.canvasNodeDisplayName(
+                                                        node))
+                                                        .lineLimit(1)
+                                                    Text(model.canvasNodeKindDetail(
+                                                        node))
+                                                        .font(.caption)
+                                                        .foregroundStyle(.secondary)
+                                                        .lineLimit(1)
+                                                }
+                                                Spacer()
                                             }
-                                            Spacer()
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 8)
+                                            .contentShape(Rectangle())
                                         }
-                                        .padding(.horizontal, 12)
-                                        .padding(.vertical, 8)
-                                        .contentShape(Rectangle())
-                                        .opacity(entry.linked ? 0.55 : 1)
+                                        .buttonStyle(.plain)
+                                        Divider()
                                     }
-                                    .buttonStyle(.plain)
-                                    .disabled(entry.linked)
-                                    Divider()
-                                }
-                                if entries.isEmpty {
-                                    Text(String(localized: "No connectable nodes"))
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                        .padding(12)
                                 }
                             }
+                        }
+                        if showEmpty {
+                            Text(String(localized: "No connectable nodes"))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .padding(12)
                         }
                         ForEach(newTargets, id: \.self) { target in
                             Divider()
