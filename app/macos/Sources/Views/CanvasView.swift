@@ -2496,7 +2496,10 @@ private struct CanvasGenerationInspector: View {
     /// quickly: placeholder, editor, and the ⌘V paste interception.
     private var promptField: some View {
         ZStack(alignment: .topLeading) {
-            if promptDraft.isEmpty {
+            // Once the field is being entered -- focused, or already
+            // holding words -- the hint is gone: it only guides an
+            // untouched, unfocused field.
+            if promptDraft.isEmpty && !promptFocused {
                 Text(isImage
                     ? String(localized: "Describe the picture to generate…")
                     : String(localized: "Type a prompt…"))
