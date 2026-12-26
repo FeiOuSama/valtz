@@ -438,7 +438,7 @@ extension AppModel {
         reloadHistory()
         reloadOutput()
         if screen == .atlas { reloadAtlas() }
-        if screen == .canvas { reloadCanvasGenerateNodes() }
+        if screen == .canvas { refreshCanvasGenerateNodes() }
         // A picture to edit adjusted before its import finished: record
         // it now that it is an asset.
         if adjustsBase, let url = stageBaseURL,

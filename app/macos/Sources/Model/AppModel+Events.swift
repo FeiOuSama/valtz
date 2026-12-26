@@ -414,7 +414,7 @@ extension AppModel {
         // assets.changed: re-read the canvas's generation nodes now, or
         // its preview keeps the pre-result snapshot until the next event.
         if state == "finished", screen == .canvas {
-            reloadCanvasGenerateNodes()
+            refreshCanvasGenerateNodes()
         }
         // A generation landed in this project: saved, where it says so.
         if state == "finished", let j = jobs[job], j.purpose == "build",

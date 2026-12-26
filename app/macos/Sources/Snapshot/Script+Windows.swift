@@ -289,6 +289,48 @@ extension AppDelegate {
             FileHandle.standardError.write(Data(
                 "snapshot: canvas-run generation=\(generationID) committed=true startedSync=\(startedNow)\n".utf8))
         }
+        // Single-source regression: a local write must be reflected in
+        // canvasGenerateNodes when it returns, not only after the
+        // asynchronous atlas refresh. Core is the only source; the UI
+        // list is a projection adopted from each write's reply.
+        if let m = model, env["VALTZ_SNAPSHOT_CANVAS_SYNC"] != nil {
+            guard let core = m.core, let projectID = m.projectId else {
+                FileHandle.standardError.write(Data(
+                    "snapshot: canvas-sync setup=failed\n".utf8))
+                return
+            }
+            let added = core.generateNode(project: projectID, "add",
+                                          ["target": "image"])
+            guard added.ok,
+                  let payload = added.payload["node"] as? [String: Any],
+                  let generationID = payload["id"] as? String else {
+                FileHandle.standardError.write(Data(
+                    "snapshot: canvas-sync setup=failed\n".utf8))
+                return
+            }
+            m.show(.canvas)
+            for _ in 0..<40 where m.canvasGenerateNode(generationID) == nil {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard m.canvasGenerateNode(generationID) != nil else {
+                FileHandle.standardError.write(Data(
+                    "snapshot: canvas-sync setup=failed\n".utf8))
+                return
+            }
+            m.setCanvasGeneration(generationID,
+                                  ["width": 1024, "height": 1024])
+            // No sleep: the set reply must already show in the UI list.
+            let setSync = m.canvasGenerateNode(generationID)?.width == 1024
+            let countBefore = m.canvasGenerateNodes.count
+            m.duplicateCanvasGeneration(generationID)
+            // No sleep: the duplicate must already be in the UI list.
+            let duplicateSync = m.canvasGenerateNodes.count > countBefore
+            m.deleteCanvasGeneration(generationID)
+            // No sleep: the removal must already be out of the UI list.
+            let deleteSync = m.canvasGenerateNode(generationID) == nil
+            FileHandle.standardError.write(Data(
+                "snapshot: canvas-sync generation=\(generationID) setSync=\(setSync) duplicateSync=\(duplicateSync) deleteSync=\(deleteSync)\n".utf8))
+        }
         // Canvas thumbnail refresh regression: change a real composition's
         // source without changing its asset ID. Core must draw the new source;
         // the already-visible canvas card must not keep the old thumbnail.
@@ -694,7 +736,7 @@ extension AppDelegate {
                     "snapshot: canvas-result-layout setup=failed\n".utf8))
                 return
             }
-            m.reloadCanvasGenerateNodes()
+            m.refreshCanvasGenerateNodes()
             let resultNodeID = "asset:\(resultAsset)"
             for _ in 0..<40 {
                 let missingResult = m.canvasNode(id: resultNodeID) == nil
@@ -1091,7 +1133,7 @@ extension AppDelegate {
                 return
             }
             m.canvasViewportSize = CGSize(width: 1200, height: 800)
-            m.reloadCanvasGenerateNodes()
+            m.refreshCanvasGenerateNodes()
             let secondID = "gen:\(secondGenerationID)"
             for _ in 0..<40 where m.canvasNode(id: secondID) == nil {
                 try? await Task.sleep(for: .milliseconds(100))
@@ -1990,7 +2032,7 @@ extension AppDelegate {
             if race {
                 // Start the real Core read, then write before its MainActor
                 // continuation can synchronize and persist the canvas.
-                m.reloadCanvasGenerateNodes()
+                m.refreshCanvasGenerateNodes()
             }
             guard core.setViewState(projectID, view).ok else {
                 FileHandle.standardError.write(Data(
@@ -2332,7 +2374,7 @@ extension AppDelegate {
                     "snapshot: canvas-group-title-refresh setup=failed\n".utf8))
                 return
             }
-            m.reloadCanvasGenerateNodes()
+            m.refreshCanvasGenerateNodes()
             for _ in 0..<40 where
                 m.canvasNode(id: nodeID)?.title != externalTitle {
                 try? await Task.sleep(for: .milliseconds(100))
@@ -2426,7 +2468,7 @@ extension AppDelegate {
                         "snapshot: canvas-group-title-draft setup=failed\n".utf8))
                     return
                 }
-                m.reloadCanvasGenerateNodes()
+                m.refreshCanvasGenerateNodes()
                 for _ in 0..<40 {
                     if let position = m.canvasNode(id: nodeID)?.position,
                        abs(position.x - 600) < 0.001,
@@ -2624,7 +2666,7 @@ extension AppDelegate {
                     "snapshot: canvas-inspector-refresh setup=failed\n".utf8))
                 return
             }
-            m.reloadCanvasGenerateNodes()
+            m.refreshCanvasGenerateNodes()
             for _ in 0..<40 {
                 let gen = m.canvasGenerateNode(generationID)
                 if gen?.width == 111 && gen?.height == 222
@@ -2677,7 +2719,7 @@ extension AppDelegate {
                     "snapshot: canvas-inspector-refresh setup=failed\n".utf8))
                 return
             }
-            m.reloadCanvasGenerateNodes()
+            m.refreshCanvasGenerateNodes()
             for _ in 0..<40 {
                 if m.canvasGenerateNode(generationID)?.width == 444
                     && (!secondsClear
@@ -2740,7 +2782,7 @@ extension AppDelegate {
                         "snapshot: canvas-inspector-picker setup=failed\n".utf8))
                     return
                 }
-                m.reloadCanvasGenerateNodes()
+                m.refreshCanvasGenerateNodes()
                 for _ in 0..<40 {
                     if m.canvasGenerateNode(generationID)?.preference
                         == externalPreference { break }
@@ -2783,7 +2825,7 @@ extension AppDelegate {
                         "snapshot: canvas-inspector-draft setup=failed\n".utf8))
                     return
                 }
-                m.reloadCanvasGenerateNodes()
+                m.refreshCanvasGenerateNodes()
                 for _ in 0..<40 {
                     let gen = m.canvasGenerateNode(generationID)
                     if gen?.height == 777 && gen?.seed == 999 { break }

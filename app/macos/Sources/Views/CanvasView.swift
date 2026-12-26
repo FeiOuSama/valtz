@@ -190,10 +190,17 @@ extension AppModel {
         }
         canvasSuspended = false
         reloadAssets()
-        reloadCanvasGenerateNodes()
+        refreshCanvasGenerateNodes()
     }
 
-    func reloadCanvasGenerateNodes() {
+    /// The external path into the UI projection: Core's generate-node
+    /// list is the single source of truth, and `canvasGenerateNodes`
+    /// is a projection of it. Local writes adopt their own reply
+    /// synchronously (see `adoptGenerateNodeReply`) and do not depend
+    /// on this refresh; it runs only for changes that did not come
+    /// through a local write -- job completion, entering the canvas,
+    /// and asset reloads as a safety net.
+    func refreshCanvasGenerateNodes() {
         guard let core, let projectId, canvasLoadedProject == projectId,
               !canvasSuspended else {
             return
@@ -660,18 +667,16 @@ extension AppModel {
             guard let core, let target else { return nil }
             let r = core.generateNode(project: projectId, "add",
                                       ["target": target])
-            guard r.ok,
-                  let payload = r.payload["node"] as? [String: Any],
-                  let id = payload["id"] as? String else {
+            guard r.ok, let gen = adoptGenerateNodeReply(r) else {
                 flash(r.message, level: .error)
                 return nil
             }
+            let id = gen.id
             let node = CanvasNode.generation(id, at: canvasFreeSpot(
                 near: world, size: CGSize(width: 280, height: 180)))
             canvasNodes.append(node)
             ensureCanvasNodeVisible(node)
             canvasSelected = ["gen:\(id)"]
-            reloadCanvasGenerateNodes()
             persistCanvas()
             return "gen:\(id)"
         case .group:
@@ -829,6 +834,7 @@ extension AppModel {
             flash(result.message, level: .error)
             return
         }
+        removeGenerateNode(generationID)
         let deletedNodeID = "gen:\(generationID)"
         if canvasConnecting?.from == deletedNodeID {
             canvasConnecting = nil
@@ -850,7 +856,6 @@ extension AppModel {
             canvasInspectorOpen = false
         }
         persistCanvas()
-        reloadCanvasGenerateNodes()
     }
 
     func canvasAssetId(forNode id: String) -> String? {
@@ -884,8 +889,13 @@ extension AppModel {
             }
             let r = core.generateNode(project: projectId, "link",
                                       ["node": gen, "asset": assetId])
-            if !r.ok { flash(r.message, level: .error) }
-            reloadCanvasGenerateNodes()
+            if r.ok {
+                adoptGenerateNodeReply(r)
+                // A new reference may need its own card on the board.
+                syncCanvasNodesFromGenerateNodes()
+            } else {
+                flash(r.message, level: .error)
+            }
             return
         }
         guard canvasNode(id: fromId) != nil else { return }
@@ -906,8 +916,12 @@ extension AppModel {
            let assetId = canvasAssetId(forNode: fromId) {
             let r = core.generateNode(project: projectId, "unlink",
                                       ["node": gen, "asset": assetId])
-            if !r.ok { flash(r.message, level: .error) }
-            reloadCanvasGenerateNodes()
+            if r.ok {
+                adoptGenerateNodeReply(r)
+                syncCanvasNodesFromGenerateNodes()
+            } else {
+                flash(r.message, level: .error)
+            }
             return
         }
         canvasManualEdges.removeAll { $0.from == fromId && $0.to == toId }
@@ -921,8 +935,8 @@ extension AppModel {
         guard let core, let projectId else { return }
         let r = core.generateNode(project: projectId, "order",
                                   ["node": nodeId, "refs": refs])
-        if !r.ok { flash(r.message, level: .error) }
-        reloadCanvasGenerateNodes()
+        if r.ok { adoptGenerateNodeReply(r) }
+        else { flash(r.message, level: .error) }
     }
 
     func setCanvasGeneration(_ nodeId: String,
@@ -930,8 +944,8 @@ extension AppModel {
         guard let core, let projectId else { return }
         let r = core.generateNode(project: projectId, "set",
                                   ["node": nodeId, "settings": settings])
-        if !r.ok { flash(r.message, level: .error) }
-        reloadCanvasGenerateNodes()
+        if r.ok { adoptGenerateNodeReply(r) }
+        else { flash(r.message, level: .error) }
     }
 
     private func canvasPromptSnapshot(
@@ -975,7 +989,7 @@ extension AppModel {
         guard got.ok,
               let payload = got.payload["node"] as? [String: Any],
               let fresh = DTO.decode(GenerateNodeDTO.self, payload) else {
-            reloadCanvasGenerateNodes()
+            refreshCanvasGenerateNodes()
             return .failed
         }
         // Keep the observable model in sync even when this edit is rejected;
@@ -1121,7 +1135,7 @@ extension AppModel {
         guard got.ok,
               let payload = got.payload["node"] as? [String: Any],
               let fresh = DTO.decode(GenerateNodeDTO.self, payload) else {
-            reloadCanvasGenerateNodes()
+            refreshCanvasGenerateNodes()
             return .failed
         }
         adoptCanvasGeneration(fresh)
@@ -1159,6 +1173,7 @@ extension AppModel {
         }
         canvasPendingPromptAssets.removeValue(forKey: nodeId)
         reloadAssets()
+        _ = readCanvasGeneration(nodeId, core: core, projectId: projectId)
         return .saved(CanvasPromptEdit.Snapshot(
             promptID: pending.id, text: text))
     }
@@ -1178,17 +1193,33 @@ extension AppModel {
         }
     }
 
-    private func readCanvasGeneration(
-        _ nodeId: String, core: CoreService, projectId: String
-    ) -> GenerateNodeDTO? {
-        let got = core.generateNode(project: projectId, "get", ["node": nodeId])
-        guard got.ok,
-              let payload = got.payload["node"] as? [String: Any],
+    /// The one way a local write reaches the UI projection: decode the
+    /// node's state from Core's reply and adopt it before returning,
+    /// so no caller reads a pre-write copy. A reply without a node
+    /// leaves the projection as it was.
+    @discardableResult
+    private func adoptGenerateNodeReply(_ reply: CoreReply)
+        -> GenerateNodeDTO? {
+        guard let payload = reply.payload["node"] as? [String: Any],
               let gen = DTO.decode(GenerateNodeDTO.self, payload) else {
             return nil
         }
         adoptCanvasGeneration(gen)
         return gen
+    }
+
+    /// The removal counterpart: Core's `remove` reply names the node
+    /// that is gone, so drop it from the projection at once.
+    private func removeGenerateNode(_ id: String) {
+        canvasGenerateNodes.removeAll { $0.id == id }
+    }
+
+    private func readCanvasGeneration(
+        _ nodeId: String, core: CoreService, projectId: String
+    ) -> GenerateNodeDTO? {
+        let got = core.generateNode(project: projectId, "get", ["node": nodeId])
+        guard got.ok else { return nil }
+        return adoptGenerateNodeReply(got)
     }
 
     func startCanvasGeneration(_ nodeId: String) {
@@ -1201,15 +1232,11 @@ extension AppModel {
         }
         // Adopt the started node from the reply itself: the inspector
         // freezes and shows progress from canvasGenerateNodes, and the
-        // asynchronous reload below may be cancelled or discarded by an
+        // asynchronous refresh may be cancelled or discarded by an
         // external canvas adoption before it lands.
-        if let payload = r.payload["node"] as? [String: Any],
-           let gen = DTO.decode(GenerateNodeDTO.self, payload) {
-            adoptCanvasGeneration(gen)
-        }
+        adoptGenerateNodeReply(r)
         reloadAssets(force: true)
         reloadTasks()
-        reloadCanvasGenerateNodes()
     }
 
     /// ⌘V in a node's prompt field: a picture or file on the pasteboard
@@ -1284,19 +1311,17 @@ extension AppModel {
               let source = canvasNode(id: "gen:\(nodeId)") else { return }
         let r = core.generateNode(project: projectId, "duplicate",
                                   ["node": nodeId])
-        guard r.ok,
-              let node = r.payload["node"] as? [String: Any],
-              let id = node["id"] as? String else {
+        guard r.ok, let gen = adoptGenerateNodeReply(r) else {
             flash(r.message, level: .error)
             return
         }
+        let id = gen.id
         let preferred = CGPoint(x: source.position.x + 40,
                                 y: source.position.y + 220)
         let spot = canvasFreeSpot(
             near: preferred, size: CGSize(width: 280, height: 180))
         canvasNodes.append(.generation(id, at: spot))
         canvasSelected = ["gen:\(id)"]
-        reloadCanvasGenerateNodes()
         persistCanvas()
     }
 
