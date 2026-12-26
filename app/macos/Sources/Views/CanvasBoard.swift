@@ -127,10 +127,12 @@ struct CanvasBoardViewState: Equatable {
         roleForReference: (G, String) -> String? = { _, _ in nil }
     ) -> [CanvasEdge] {
         let visibleIDs = Set(visibleNodes(generations: generations).map(\.id))
-        return derivedEdges(generations: generations,
-                            roleForReference: roleForReference)
-            + manualEdges.filter {
-                visibleIDs.contains($0.from) && visibleIDs.contains($0.to)
-            }
+        return CanvasGraph.unifiedEdges(
+                derived: derivedEdges(generations: generations,
+                                      roleForReference: roleForReference),
+                manual: manualEdges.filter {
+                    visibleIDs.contains($0.from)
+                        && visibleIDs.contains($0.to)
+                })
     }
 }

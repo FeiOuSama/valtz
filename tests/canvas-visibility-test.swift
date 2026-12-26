@@ -163,6 +163,22 @@ struct CanvasVisibilityTests {
                                            pins: [hitPins[0]]) == .node,
               "a drag from the pin pulls a connection, elsewhere moves cards")
 
+        // Derived data-flow edges and manual board edges are one ordered edge
+        // list: a derived edge wins over a duplicate manual annotation.
+        let dataEdge = CanvasEdge(id: "d", from: "asset:pic",
+                                  to: "gen:g1", role: "base")
+        let duplicateManual = CanvasEdge(id: "m", from: "asset:pic",
+                                         to: "gen:g1", role: "manual")
+        let otherManual = CanvasEdge(id: "m2", from: "asset:other",
+                                     to: "gen:g1", role: "manual")
+        let unified = CanvasGraph.unifiedEdges(derived: [dataEdge],
+                                               manual: [duplicateManual,
+                                                        otherManual])
+        check(unified == [dataEdge, otherManual]
+                && dataEdge.relation == .dataFlow(slot: "base")
+                && otherManual.relation == .manual,
+              "one edge list keeps data-flow roles and drops duplicate manual edges")
+
         let squareSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
             pixelWidth: 1024, pixelHeight: 1024)
         let wideSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(

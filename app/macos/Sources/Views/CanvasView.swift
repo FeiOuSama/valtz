@@ -1041,7 +1041,7 @@ extension AppModel {
             return
         }
         guard canvasNode(id: fromId) != nil else { return }
-        if !canvasManualEdges.contains(where: { $0.from == fromId && $0.to == toId }) {
+        if !canvasVisibleEdges.contains(where: { $0.from == fromId && $0.to == toId }) {
             canvasManualEdges.append(CanvasEdge(
                 id: "edge:\(UUID().uuidString)", from: fromId, to: toId,
                 role: "manual"))
@@ -1054,6 +1054,18 @@ extension AppModel {
         _ = adoptExternalCanvasIfNeeded()
         guard let target = canvasNode(id: toId), let core, let projectId
         else { return }
+        // A manual edge into a generation is board-only: remove it from
+        // view state rather than trying to unlink a Core reference.
+        if canvasVisibleEdges.first(where: {
+            $0.from == fromId && $0.to == toId
+        })?.relation == .manual {
+            canvasManualEdges.removeAll { $0.from == fromId && $0.to == toId }
+            canvasDetachedManualEdges.removeAll {
+                $0.from == fromId && $0.to == toId
+            }
+            persistCanvas()
+            return
+        }
         if target.kind == .generation, let gen = target.generateNodeId,
            let assetId = canvasAssetId(forNode: fromId) {
             thawCanvasGeneration(gen)

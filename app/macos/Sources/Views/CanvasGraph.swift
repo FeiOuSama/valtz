@@ -17,6 +17,20 @@ struct CanvasEdge: Identifiable, Hashable {
     let role: String
 }
 
+/// Whether an edge comes from Core's data flow (its slot label, such as
+/// `base`, `first`, `last`, `reference` or `prompt`) or is only a
+/// board-level manual connection.
+enum CanvasEdgeRelation: Equatable {
+    case dataFlow(slot: String)
+    case manual
+}
+
+extension CanvasEdge {
+    var relation: CanvasEdgeRelation {
+        role == "manual" ? .manual : .dataFlow(slot: role)
+    }
+}
+
 /// The generation fields the connection recommendation reads. `bound`
 /// mirrors Core's bound row: a generation whose prompt brought its own
 /// references takes no further media reference.
@@ -62,6 +76,20 @@ struct CanvasBlankCanvasInteraction: Equatable {
 }
 
 enum CanvasGraph {
+    /// One ordered edge list for the board. Core's data-flow edges take
+    /// precedence over manual annotations between the same two cards, so
+    /// a connection is never drawn twice with contradictory meanings.
+    static func unifiedEdges(derived: [CanvasEdge],
+                             manual: [CanvasEdge]) -> [CanvasEdge] {
+        struct EdgePair: Hashable { let from: String; let to: String }
+        let derivedPairs = Set(derived.map {
+            EdgePair(from: $0.from, to: $0.to)
+        })
+        return derived + manual.filter {
+            !derivedPairs.contains(EdgePair(from: $0.from, to: $0.to))
+        }
+    }
+
     /// Move `items[from]` into the slot at `to`, shifting everything
     /// between; out-of-range or same-slot drags leave the order alone.
     static func reordered<T>(_ items: [T], from: Int, to: Int) -> [T] {
