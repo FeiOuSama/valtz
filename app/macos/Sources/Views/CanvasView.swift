@@ -746,6 +746,23 @@ extension AppModel {
         persistCanvas()
     }
 
+    /// Align the selected cards along one axis as a single undoable edit.
+    func alignCanvasSelection(_ mode: CanvasAlignMode) {
+        let selected = canvasSelected
+        guard selected.count > 1 else { return }
+        canvasBeginEdit()
+        defer { canvasCommitEdit() }
+        let nodes = canvasNodes.filter { selected.contains($0.id) }
+        let aligned = CanvasGeometry.alignPositions(
+            nodes.map(\.position), mode: mode)
+        for (offset, node) in nodes.enumerated() {
+            guard let i = canvasNodes.firstIndex(where: { $0.id == node.id })
+            else { continue }
+            canvasNodes[i].position = aligned[offset]
+        }
+        persistCanvas()
+    }
+
     func ensureCanvasNodeVisible(_ node: CanvasNode) {
         let viewport = canvasViewportSize
         guard viewport.width > 0, viewport.height > 0 else { return }
@@ -1716,6 +1733,9 @@ private struct CanvasNodeChoice {
 struct CanvasView: View {
     @Bindable var model: AppModel
     @State private var panStart: CGPoint?
+    @State private var marqueeStart: CGPoint?
+    @State private var marqueeCurrent: CGPoint?
+    @State private var marqueeMode = false
     @State private var pinch: (zoom: CGFloat, offset: CGPoint, location: CGPoint)?
     @State private var showAssetPicker = false
     @State private var blankCanvasInteraction = CanvasBlankCanvasInteraction()
@@ -2215,6 +2235,29 @@ struct CanvasView: View {
                 .menuStyle(.borderlessButton)
                 .help(String(localized: "Restore hidden generation nodes"))
             }
+            if model.canvasSelected.count > 1 {
+                Menu {
+                    ForEach(CanvasAlignMode.allCases, id: \.self) { mode in
+                        Button(alignModeTitle(mode)) {
+                            model.alignCanvasSelection(mode)
+                        }
+                    }
+                } label: {
+                    Label(String(localized: "Align"),
+                          systemImage: "align.horizontal.left")
+                }
+                .menuStyle(.borderlessButton)
+                .help(String(localized: "Align selected cards"))
+            }
+            Button {
+                marqueeMode.toggle()
+            } label: {
+                Label(String(localized: "Select"),
+                      systemImage: "square.dashed")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(marqueeMode ? Color.accentColor : nil)
+            .help(String(localized: "Marquee select (Shift-drag)"))
             Spacer()
             Button("−") { model.setCanvasZoom(model.canvasZoom / 1.25) }
                 .buttonStyle(.bordered)
@@ -2258,19 +2301,43 @@ struct CanvasView: View {
             .fill(Color(nsColor: .windowBackgroundColor))
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: 4)
+                DragGesture(minimumDistance: 4,
+                            coordinateSpace: .named("canvas"))
                     .onChanged { value in
-                        if panStart == nil {
-                            panStart = model.canvasPanStartOffset()
+                        let shift = marqueeMode
+                            || NSEvent.modifierFlags.contains(.shift)
+                        if panStart == nil && marqueeStart == nil {
+                            if shift {
+                                marqueeStart = value.startLocation
+                            } else {
+                                panStart = model.canvasPanStartOffset()
+                            }
                         }
-                        if let start = panStart {
+                        if marqueeStart != nil {
+                            marqueeCurrent = value.location
+                        } else if let start = panStart {
                             model.canvasOffset = CGPoint(
                                 x: start.x + value.translation.width,
                                 y: start.y + value.translation.height)
                         }
                     }
-                    .onEnded { _ in
-                        panStart = nil
+                    .onEnded { value in
+                        if let start = marqueeStart {
+                            let rect = CanvasGeometry.marqueeRect(
+                                from: start, to: value.location)
+                            let hits = CanvasGeometry.nodesInMarquee(
+                                rect,
+                                rects: visibleNodes.map {
+                                    (id: $0.id, rect: nodeRect($0))
+                                })
+                            model.canvasSelected =
+                                NSEvent.modifierFlags.contains(.option)
+                                ? model.canvasSelected.union(hits) : hits
+                            marqueeStart = nil
+                            marqueeCurrent = nil
+                        } else {
+                            panStart = nil
+                        }
                         model.persistCanvas()
                     }
             )
@@ -2318,6 +2385,31 @@ struct CanvasView: View {
                 }
                 .allowsHitTesting(false)
             }
+            .overlay {
+                if let start = marqueeStart, let current = marqueeCurrent {
+                    Canvas { context, _ in
+                        let rect = CanvasGeometry.marqueeRect(
+                            from: start, to: current)
+                        let path = Path(rect)
+                        context.fill(path,
+                                     with: .color(Color.accentColor.opacity(0.12)))
+                        context.stroke(path, with: .color(Color.accentColor),
+                                       lineWidth: 1)
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+    }
+
+    private func alignModeTitle(_ mode: CanvasAlignMode) -> String {
+        switch mode {
+        case .left: return String(localized: "Align Left")
+        case .centerX: return String(localized: "Center Horizontally")
+        case .right: return String(localized: "Align Right")
+        case .top: return String(localized: "Align Top")
+        case .middleY: return String(localized: "Center Vertically")
+        case .bottom: return String(localized: "Align Bottom")
+        }
     }
 
     private func nodeRect(_ node: CanvasNode) -> CGRect {

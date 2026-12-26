@@ -219,6 +219,24 @@ struct CanvasVisibilityTests {
                 && history.redoStep()?.after == "b",
               "undo walks back through edits and redo returns forward")
 
+        // Marquee selection and multi-node alignment are pure geometry so
+        // dragging a rectangle over cards can be tested without AppKit.
+        let marquee = CanvasGeometry.marqueeRect(
+            from: CGPoint(x: 100, y: 100), to: CGPoint(x: 300, y: 220))
+        check(marquee == CGRect(x: 100, y: 100, width: 200, height: 120),
+              "marquee spans its start and current corner in any direction")
+        check(CanvasGeometry.nodesInMarquee(marquee, rects: [
+                (id: "a", rect: CGRect(x: 120, y: 110, width: 50, height: 40)),
+                (id: "b", rect: CGRect(x: 280, y: 200, width: 50, height: 40)),
+                (id: "c", rect: CGRect(x: 350, y: 110, width: 50, height: 40)),
+            ]) == ["a", "b"],
+              "cards intersecting the marquee are selected")
+        let aligned = CanvasGeometry.alignPositions([
+            CGPoint(x: 10, y: 20), CGPoint(x: 50, y: 80),
+        ], mode: .left)
+        check(aligned == [CGPoint(x: 10, y: 20), CGPoint(x: 10, y: 80)],
+              "left alignment shares the smallest x while keeping y")
+
         let squareSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
             pixelWidth: 1024, pixelHeight: 1024)
         let wideSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(

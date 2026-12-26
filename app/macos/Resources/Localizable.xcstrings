@@ -5950,6 +5950,56 @@
         }
       }
     },
+    "Align Bottom" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "底对齐"
+          }
+        }
+      }
+    },
+    "Center Vertically" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "垂直居中"
+          }
+        }
+      }
+    },
+    "Align Top" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "顶对齐"
+          }
+        }
+      }
+    },
+    "Center Horizontally" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "水平居中"
+          }
+        }
+      }
+    },
+    "Align selected cards" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "对齐所选卡片"
+          }
+        }
+      }
+    },
     "Align" : {
       "localizations" : {
         "zh-Hans" : {
@@ -33748,6 +33798,16 @@
           "stringUnit" : {
             "state" : "needs_review",
             "value" : "滚动以指针所在处为中心放大或缩小。按住 ⌘ 滚动可移动图片、已放大的片段或图谱。"
+          }
+        }
+      }
+    },
+    "Marquee select (Shift-drag)" : {
+      "localizations" : {
+        "zh-Hans" : {
+          "stringUnit" : {
+            "state" : "needs_review",
+            "value" : "拖出矩形选择卡片（或按住 Shift 拖动）"
           }
         }
       }

@@ -8,6 +8,12 @@ enum CanvasOverlayKind: Hashable {
     case connectionList
 }
 
+/// Multi-card alignment operations offered when a marquee selects more
+/// than one card.
+enum CanvasAlignMode: String, CaseIterable {
+    case left, centerX, right, top, middleY, bottom
+}
+
 /// Pure coordinate conversions for the infinite canvas.
 enum CanvasGeometry {
     static let overlayMargin: CGFloat = 8
@@ -53,6 +59,44 @@ enum CanvasGeometry {
             y = viewport.height - margin - screenSize.height
         }
         return CGPoint(x: x, y: y)
+    }
+
+    /// Rectangle spanned by two opposite corners, in either direction.
+    static func marqueeRect(from: CGPoint, to: CGPoint) -> CGRect {
+        CGRect(
+            x: Swift.min(from.x, to.x), y: Swift.min(from.y, to.y),
+            width: abs(to.x - from.x), height: abs(to.y - from.y))
+    }
+
+    /// Cards whose screen rect intersects the marquee.
+    static func nodesInMarquee(
+        _ marquee: CGRect,
+        rects: [(id: String, rect: CGRect)]) -> Set<String> {
+        guard marquee.width > 0 || marquee.height > 0 else { return [] }
+        return Set(rects.filter { $0.rect.intersects(marquee) }.map(\.id))
+    }
+
+    /// Align selected card origins along one axis, leaving the other
+    /// coordinate untouched.
+    static func alignPositions(_ positions: [CGPoint],
+                               mode: CanvasAlignMode) -> [CGPoint] {
+        guard !positions.isEmpty else { return [] }
+        let xs = positions.map(\.x), ys = positions.map(\.y)
+        let targetX: CGFloat?
+        let targetY: CGFloat?
+        switch mode {
+        case .left:   targetX = xs.min(); targetY = nil
+        case .right:  targetX = xs.max(); targetY = nil
+        case .centerX: targetX = xs.reduce(0, +) / CGFloat(xs.count)
+                       targetY = nil
+        case .top:    targetX = nil; targetY = ys.min()
+        case .bottom: targetX = nil; targetY = ys.max()
+        case .middleY: targetX = nil
+                       targetY = ys.reduce(0, +) / CGFloat(ys.count)
+        }
+        return positions.map {
+            CGPoint(x: targetX ?? $0.x, y: targetY ?? $0.y)
+        }
     }
 
     static func screenPoint(world: CGPoint, zoom: CGFloat, offset: CGPoint) -> CGPoint {
