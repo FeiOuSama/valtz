@@ -144,6 +144,7 @@ set(VALTZ_APP_SOURCES
   Sources/Views/CanvasGeometry.swift
   Sources/Views/CanvasVisibilityState.swift
   Sources/Views/CanvasBoard.swift
+  Sources/Views/CanvasHitTest.swift
   Sources/Views/AtlasGenerate.swift
   Sources/Views/AtlasPlacement.swift
   Sources/Views/ProjectFile.swift

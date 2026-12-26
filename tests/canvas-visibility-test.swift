@@ -128,6 +128,41 @@ struct CanvasVisibilityTests {
                 && boardEdges[0].to == "gen:g1",
               "only edges whose endpoints are both visible survive")
 
+        // One pure hit-test arbiter decides what a press targets, in the same
+        // priority order for both gesture starts and connection drops.
+        let hitRects = [
+            (id: "back", rect: CGRect(x: 0, y: 0, width: 100, height: 100)),
+            (id: "front", rect: CGRect(x: 60, y: 0, width: 100, height: 100)),
+        ]
+        let hitPins = [
+            (id: "back", center: CGPoint(x: 100, y: 50)),
+            (id: "front", center: CGPoint(x: 160, y: 50)),
+        ]
+        let hitPanels = [
+            (id: "front", rect: CGRect(x: 60, y: 112, width: 100, height: 50)),
+        ]
+        check(CanvasHitRules.hit(point: CGPoint(x: 90, y: 50),
+                                 pins: hitPins, nodes: hitRects, panels: hitPanels)
+                == .pin("back"),
+              "the pin within its radius wins over a frontmost card")
+        check(CanvasHitRules.hit(point: CGPoint(x: 70, y: 10),
+                                 pins: hitPins, nodes: hitRects, panels: hitPanels)
+                == .node("front"),
+              "overlapping cards resolve to the frontmost one")
+        check(CanvasHitRules.hit(point: CGPoint(x: 100, y: 130),
+                                 pins: hitPins, nodes: hitRects, panels: hitPanels)
+                == .panel("front"),
+              "a floating panel wins over the canvas underneath")
+        check(CanvasHitRules.hit(point: CGPoint(x: 400, y: 400),
+                                 pins: hitPins, nodes: hitRects, panels: hitPanels)
+                == .canvas,
+              "empty space resolves to the canvas")
+        check(CanvasHitRules.dragKind(start: CGPoint(x: 98, y: 50),
+                                      pins: [hitPins[0]]) == .pin("back")
+                && CanvasHitRules.dragKind(start: CGPoint(x: 50, y: 50),
+                                           pins: [hitPins[0]]) == .node,
+              "a drag from the pin pulls a connection, elsewhere moves cards")
+
         let squareSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
             pixelWidth: 1024, pixelHeight: 1024)
         let wideSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(

@@ -212,20 +212,32 @@ extension AppModel {
             panelSize: CGSize(width: 560, height: 360))
     }
 
+    func nodeScreenRect(_ node: CanvasNode) -> CGRect {
+        CGRect(origin: canvasScreenPoint(forWorld: node.position),
+               size: CGSize(width: canvasDisplaySize(for: node).width
+                                * canvasZoom,
+                            height: canvasDisplaySize(for: node).height
+                                * canvasZoom))
+    }
+
     func canvasNode(at point: CGPoint) -> CanvasNode? {
-        // The panel floats over the canvas, so it wins the hit test:
-        // dropping on it connects to the node it belongs to.
-        if let panelNode = canvasPanelNode,
-           canvasGenerationPanelRect(for: panelNode).contains(point) {
-            return panelNode
+        let visible = canvasVisibleNodes
+        let pins = visible.map { node in
+            (id: node.id,
+             center: CanvasGeometry.connectionStart(
+                position: node.position,
+                size: canvasDisplaySize(for: node),
+                zoom: canvasZoom, offset: canvasOffset))
         }
-        return canvasVisibleNodes.reversed().first { node in
-            let rect = CGRect(origin: canvasScreenPoint(forWorld: node.position),
-                              size: CGSize(width: canvasDisplaySize(for: node).width
-                                               * canvasZoom,
-                                           height: canvasDisplaySize(for: node).height
-                                               * canvasZoom))
-            return rect.contains(point)
+        let rects = visible.map { (id: $0.id, rect: nodeScreenRect($0)) }
+        let panels = canvasPanelNode.map {
+            [(id: $0.id, rect: canvasGenerationPanelRect(for: $0))]
+        } ?? []
+        switch CanvasHitRules.hit(point: point, pins: pins,
+                                  nodes: rects, panels: panels) {
+        case .canvas: return nil
+        case .pin(let id), .node(let id), .panel(let id):
+            return canvasVisibleNode(id: id)
         }
     }
 
@@ -2238,11 +2250,7 @@ struct CanvasView: View {
     }
 
     private func nodeRect(_ node: CanvasNode) -> CGRect {
-        CGRect(origin: model.canvasScreenPoint(forWorld: node.position),
-               size: CGSize(width: model.canvasDisplaySize(for: node).width
-                                * model.canvasZoom,
-                            height: model.canvasDisplaySize(for: node).height
-                                * model.canvasZoom))
+        model.nodeScreenRect(node)
     }
 
     private func edgesLayer(_ size: CGSize) -> some View {
@@ -2307,11 +2315,12 @@ private struct CanvasNodeView: View {
     /// connection, not a node drag. One gesture decides by start
     /// location: the pin's own highPriorityGesture never beat the
     /// card's drag, so every pull just moved the node.
-    private func pinHit(_ point: CGPoint) -> Bool {
+    private func dragKind(at point: CGPoint) -> CanvasDragKind {
         let pin = CanvasGeometry.connectionStart(
             position: node.position, size: displaySize,
             zoom: model.canvasZoom, offset: model.canvasOffset)
-        return hypot(point.x - pin.x, point.y - pin.y) <= 24
+        return CanvasHitRules.dragKind(start: point,
+                                       pins: [(id: node.id, center: pin)])
     }
     /// While a pin is pulled, candidates are the recommendation: lit
     /// up, the rest dimmed, so the drop target is obvious before it lands.
@@ -2394,7 +2403,7 @@ private struct CanvasNodeView: View {
             DragGesture(minimumDistance: 4, coordinateSpace: .named("canvas"))
                 .onChanged { value in
                     if dragStart == nil && !pinDragging {
-                        if pinHit(value.startLocation) {
+                        if case .pin = dragKind(at: value.startLocation) {
                             pinDragging = true
                             model.beginCanvasConnection(from: node,
                                                         at: value.location)
