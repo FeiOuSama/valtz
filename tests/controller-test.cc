@@ -11153,6 +11153,16 @@ TEST(composition, a_batch_start_records_every_result_and_primary_picks_one)
             assets[1].get<std::string>());
     }
   }
+  // Reset: a made node may be edited and run again.
+  auto reset = op({{"action", "reset"}, {"node", id}});
+  REQUIRE_OK(reset);
+  CHECK(!(*reset)["node"].contains("started"));
+  CHECK(!(*reset)["node"].contains("primary"));
+  REQUIRE_OK(op({{"action", "set"}, {"node", id},
+                 {"settings", {{"seed", 9}}}}));
+  auto rerun = op({{"action", "start"}, {"node", id}});
+  REQUIRE_OK(rerun);
+  CHECK((*rerun)["node"]["started"]["seed"] == 9);
 }
 
 TEST(composition, a_prompt_can_be_shared_by_generation_nodes)

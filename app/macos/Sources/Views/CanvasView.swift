@@ -887,6 +887,7 @@ extension AppModel {
                 flash(String(localized: "Run the source node first"), level: .warning)
                 return
             }
+            thawCanvasGeneration(gen)
             let r = core.generateNode(project: projectId, "link",
                                       ["node": gen, "asset": assetId])
             if r.ok {
@@ -914,6 +915,7 @@ extension AppModel {
         else { return }
         if target.kind == .generation, let gen = target.generateNodeId,
            let assetId = canvasAssetId(forNode: fromId) {
+            thawCanvasGeneration(gen)
             let r = core.generateNode(project: projectId, "unlink",
                                       ["node": gen, "asset": assetId])
             if r.ok {
@@ -933,6 +935,7 @@ extension AppModel {
 
     func reorderCanvasRefs(_ nodeId: String, _ refs: [String]) {
         guard let core, let projectId else { return }
+        thawCanvasGeneration(nodeId)
         let r = core.generateNode(project: projectId, "order",
                                   ["node": nodeId, "refs": refs])
         if r.ok { adoptGenerateNodeReply(r) }
@@ -942,6 +945,7 @@ extension AppModel {
     func setCanvasGeneration(_ nodeId: String,
                              _ settings: [String: Any]) {
         guard let core, let projectId else { return }
+        thawCanvasGeneration(nodeId)
         let r = core.generateNode(project: projectId, "set",
                                   ["node": nodeId, "settings": settings])
         if r.ok { adoptGenerateNodeReply(r) }
@@ -988,17 +992,22 @@ extension AppModel {
         let got = core.generateNode(project: projectId, "get", ["node": nodeId])
         guard got.ok,
               let payload = got.payload["node"] as? [String: Any],
-              let fresh = DTO.decode(GenerateNodeDTO.self, payload) else {
+              var fresh = DTO.decode(GenerateNodeDTO.self, payload) else {
             refreshCanvasGenerateNodes()
             return .failed
         }
-        // Keep the observable model in sync even when this edit is rejected;
-        // in particular, an externally started node must become frozen.
+        // A made node is edited again: forget its run first, so the
+        // prompt can be rewritten (a used prompt refuses edits) and
+        // the node can run with the new words.
+        if fresh.started != nil {
+            resetCanvasGeneration(nodeId)
+            guard let thawed = readCanvasGeneration(nodeId, core: core,
+                                                    projectId: projectId)
+            else { return .failed }
+            fresh = thawed
+        }
         adoptCanvasGeneration(fresh)
         let freshSnapshot = canvasPromptSnapshot(fresh)
-        guard fresh.started == nil else {
-            return .conflict(CanvasPromptConflict(node: freshSnapshot, pending: nil))
-        }
 
         let pending = canvasPendingPromptAssets[nodeId]
         let pendingAsset = pending.flatMap { asset(id: $0.id) }
@@ -1222,8 +1231,26 @@ extension AppModel {
         return adoptGenerateNodeReply(got)
     }
 
+    /// A made node back to a draft, so it can be edited and run again:
+    /// its results stay as assets, only the frozen run is forgotten.
+    func resetCanvasGeneration(_ nodeId: String) {
+        guard let core, let projectId else { return }
+        let r = core.generateNode(project: projectId, "reset",
+                                  ["node": nodeId])
+        if r.ok { adoptGenerateNodeReply(r) }
+        else { flash(r.message, level: .error) }
+    }
+
+    /// Clear a started run before a setup change, when there is one.
+    private func thawCanvasGeneration(_ nodeId: String) {
+        if canvasGenerateNode(nodeId)?.started != nil {
+            resetCanvasGeneration(nodeId)
+        }
+    }
+
     func startCanvasGeneration(_ nodeId: String) {
         guard let core, let projectId else { return }
+        thawCanvasGeneration(nodeId)
         let r = core.generateNode(project: projectId, "start",
                                   ["node": nodeId])
         if !r.ok {
@@ -2511,7 +2538,11 @@ private struct CanvasGenerationInspector: View {
         .disabled(frozen)
     }
 
-    private var frozen: Bool { currentGeneration.started != nil }
+    /// Locked only while a run is in flight: once made, a node may be
+    /// edited and run again, so `started` alone does not freeze it.
+    private var frozen: Bool {
+        model.canvasGenerationProgress(currentGeneration) != nil
+    }
 
     private var currentGeneration: GenerateNodeDTO {
         model.canvasGenerateNode(gen.id) ?? gen
@@ -2907,7 +2938,15 @@ private struct CanvasGenerationInspector: View {
                 }
                 .frame(width: 36, height: 36)
                 .help(String(localized: "Generating"))
-            } else if gen.started == nil {
+            } else {
+                // Run again, not just once: a made node may be edited
+                // and run again. Duplicate stays beside it.
+                if gen.started != nil {
+                    Button(String(localized: "Duplicate")) {
+                        model.duplicateCanvasGeneration(gen.id)
+                    }
+                    .buttonStyle(.bordered)
+                }
                 Button {
                     // A commit hiccup must not swallow the click: when a
                     // prompt is already linked, start with it anyway.
@@ -2925,10 +2964,6 @@ private struct CanvasGenerationInspector: View {
                 .disabled(promptDraft.trimmingCharacters(
                     in: .whitespacesAndNewlines).isEmpty)
                 .help(String(localized: "Run"))
-            } else {
-                Button(String(localized: "Duplicate")) {
-                    model.duplicateCanvasGeneration(gen.id)
-                }
             }
         }
     }

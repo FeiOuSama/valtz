@@ -510,7 +510,8 @@ Controller::generate_node_op(ProjectId pid, const Json& req)
       {"add", "gennode.add"},         {"link", "gennode.link"},
       {"unlink", "gennode.unlink"},   {"order", "gennode.order"},
       {"set", "gennode.set"},         {"duplicate", "gennode.duplicate"},
-      {"remove", "gennode.remove"},   {"primary", "gennode.primary"}};
+      {"remove", "gennode.remove"},   {"primary", "gennode.primary"},
+      {"reset", "gennode.reset"}};
   const auto kind = commands.find(action);
   if (kind == commands.end()) {
     return make_error(Code::InvalidArgument,
@@ -672,6 +673,13 @@ Controller::generate_node_op(ProjectId pid, const Json& req)
           "\"{}\" is not one of its results", a.name));
     }
     (*n)["primary"] = a.id.str();
+    out = *n;
+  } else if (action == "reset") {
+    // Back to a draft: a made node may be edited and run again.
+    // Its results stay as assets; only the frozen run is forgotten.
+    VALTZ_ASSIGN(Json* n, find());
+    n->erase("started");
+    n->erase("primary");
     out = *n;
   } else {
     VALTZ_ASSIGN(Json* n, find());
