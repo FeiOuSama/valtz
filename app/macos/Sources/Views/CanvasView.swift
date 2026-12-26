@@ -558,12 +558,50 @@ extension AppModel {
         canvasBoardState.visibleNodes(generations: canvasGenerateNodes)
     }
 
+    /// Inputs that fully determine the derived edge list.
+    var canvasGraphSignature: CanvasGraphSignature {
+        var sig = CanvasGraphSignature()
+        sig.cards = canvasBoardState.cards.map(\.id)
+        sig.manualEdges = canvasBoardState.manualEdges.map {
+            "\($0.from)>\($0.to):\($0.role)"
+        }
+        sig.hidden = canvasBoardState.visibility.serializedIDs
+        sig.removed = canvasBoardState.visibility.serializedRemovedNodeIDs
+        sig.generations = canvasGenerateNodes.map { gen in
+            let kinds = ([gen.prompt] + gen.refs).compactMap { $0 }
+                .map { asset(id: $0)?.kind ?? "?" }
+                .joined(separator: ",")
+            return "\(gen.id):\(gen.target):\(gen.model):"
+                + "\(gen.extra?.keyframes ?? ""):\(gen.prompt ?? "-"):"
+                + "\(gen.refs.joined(separator: ",")):\(kinds)"
+        }
+        return sig
+    }
+
     /// All edges drawn on the board: derived data flow plus visible
-    /// manual connections, from one projection.
+    /// manual connections, memoised by their input signature.
     var canvasVisibleEdges: [CanvasEdge] {
-        canvasBoardState.visibleEdges(
-            generations: canvasGenerateNodes,
-            roleForReference: { canvasRole(assetId: $1, in: $0) })
+        canvasEdgeCache.get(canvasGraphSignature) {
+            canvasBoardState.visibleEdges(
+                generations: canvasGenerateNodes,
+                roleForReference: { canvasRole(assetId: $1, in: $0) })
+        }
+    }
+
+    /// Decode a thumbnail once per asset and size, shared by every card
+    /// that shows the same picture.
+    func canvasThumbnail(_ assetID: String,
+                         maxPixels: Int) async -> CGImage? {
+        let key = "\(assetID):\(maxPixels)"
+        if let cached = canvasThumbnailCache[key] { return cached }
+        guard let core, let projectId else { return nil }
+        let image = await Task.detached(priority: .utility) {
+            core.thumbnail(project: projectId, asset: assetID,
+                           maxPixels: maxPixels)
+                .flatMap { AppModel.loadImage($0) }
+        }.value
+        if let image { canvasThumbnailCache[key] = image }
+        return image
     }
 
     func canvasVisibleNode(id: String) -> CanvasNode? {
@@ -2771,10 +2809,7 @@ private struct CanvasAssetNode: View {
                 return
             }
             let id = asset.id
-            thumb = await Task.detached(priority: .utility) {
-                core.thumbnail(project: project, asset: id, maxPixels: 240)
-                    .flatMap { AppModel.loadImage($0) }
-            }.value
+            thumb = await model.canvasThumbnail(id, maxPixels: 240)
         }
     }
 }
@@ -4032,10 +4067,7 @@ private struct CanvasRefThumb: View {
                 thumb = nil
                 return
             }
-            thumb = await Task.detached(priority: .utility) {
-                core.thumbnail(project: project, asset: assetId, maxPixels: 96)
-                    .flatMap { AppModel.loadImage($0) }
-            }.value
+            thumb = await model.canvasThumbnail(assetId, maxPixels: 96)
         }
     }
 }

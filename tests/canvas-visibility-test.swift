@@ -382,6 +382,19 @@ struct CanvasVisibilityTests {
             },
           "a broken external reference is flagged before running")
 
+        // Derived board data is cached by the signature of its inputs, so
+        // unrelated refreshes do not recompute every edge.
+        var cache = CanvasComputedCache<[String]>()
+        var computes = 0
+        let sigA = CanvasGraphSignature(cards: ["a"], generations: ["g1:b"])
+        let sigB = CanvasGraphSignature(cards: ["a", "b"],
+                                        generations: ["g1:b"])
+        _ = cache.get(sigA) { computes += 1; return ["e1"] }
+        _ = cache.get(sigA) { computes += 1; return ["e1"] }
+        _ = cache.get(sigB) { computes += 1; return ["e1", "e2"] }
+        check(computes == 2 && cache.value == ["e1", "e2"],
+              "unchanged inputs reuse the cached result; changed ones recompute")
+
         let squareSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(
             pixelWidth: 1024, pixelHeight: 1024)
         let wideSize = CanvasGraph.CanvasNodeAspect.imageNodeSize(

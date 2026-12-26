@@ -153,6 +153,10 @@ final class AppModel: TuningHost {
     var canvasConnectionDrop: CanvasConnectionDrop?
     var canvasViewportSize: CGSize = .zero
     /// Last launched parameters per generation, for the pre-run diff.
+    /// Memoised derived edges and decoded thumbnails, invalidated by input
+    /// signatures so unrelated refreshes do not redo the work.
+    @ObservationIgnored var canvasEdgeCache = CanvasComputedCache<[CanvasEdge]>()
+    @ObservationIgnored var canvasThumbnailCache: [String: CGImage] = [:]
     @ObservationIgnored var canvasLastRun: [String: CanvasRunParams] = [:]
     @ObservationIgnored var canvasUndoHistory =
         CanvasUndoStack<CanvasBoardSnapshot>()

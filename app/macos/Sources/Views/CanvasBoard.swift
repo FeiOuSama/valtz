@@ -85,6 +85,31 @@ struct CanvasUndoStack<State: Equatable> {
     }
 }
 
+/// The inputs that determine derived board data (edges, roles). Named
+/// fields keep the signature readable when a new input is added.
+struct CanvasGraphSignature: Hashable {
+    var cards: [String] = []
+    var manualEdges: [String] = []
+    var hidden: [String] = []
+    var removed: [String] = []
+    var generations: [String] = []
+}
+
+/// Memoises one derived value until any of its inputs change.
+struct CanvasComputedCache<Value> {
+    private(set) var signature: CanvasGraphSignature?
+    private(set) var value: Value?
+
+    mutating func get(_ signature: CanvasGraphSignature,
+                      compute: () -> Value) -> Value {
+        if let value, self.signature == signature { return value }
+        let next = compute()
+        self.signature = signature
+        self.value = next
+        return next
+    }
+}
+
 /// A reversible point on the canvas: view state plus authoritative ref
 /// order, so undoing a card removal or reference reorder restores both.
 struct CanvasBoardSnapshot: Equatable {
