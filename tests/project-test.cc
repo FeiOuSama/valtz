@@ -2,6 +2,7 @@
 
 #include "valtz/project/project.h"
 
+#include <algorithm>
 #include <fstream>
 #include <thread>
 
@@ -227,6 +228,39 @@ TEST(project, staleness_follows_content)
   CHECK(deps->size() == 2);
 }
 
+TEST(project, fingerprint_keeps_its_model_digest)
+{
+  auto pkg = test::temp_dir("proj") / "FP.valtz";
+  auto pr = Project::create(pkg, "Fingerprint");
+  REQUIRE_OK(pr);
+  Project& p = **pr;
+  auto src = p.add_text("source", "a red fox");
+  REQUIRE_OK(src);
+  Recipe r;
+  r.op = "caption";
+  r.inputs = {{"source", src->id, 0}};
+  auto d = p.define_derived("caption", AssetKind::Text, r);
+  REQUIRE_OK(d);
+
+  auto a_res = p.asset(d->id);
+  REQUIRE(a_res);
+  auto recipe_res = p.recipe(a_res->recipe);
+  REQUIRE(recipe_res);
+  auto inputs_res = p.resolve_inputs(*recipe_res);
+  REQUIRE(inputs_res);
+  Project::BuildRecord b;
+  b.recipe = *recipe_res;
+  b.inputs = *inputs_res;
+  b.output = fake_output(p, "caption v1");
+  b.engine = "test";
+  b.model_digest = "digest-1";
+  auto v = p.commit_build(d->id, std::move(b));
+  REQUIRE_OK(v);
+  CHECK(v->model_digest == "digest-1");
+  CHECK(!v->fingerprint.is_zero());
+  CHECK(p.staleness(d->id)->fresh());
+}
+
 TEST(project, recipe_cycles_are_refused)
 {
   auto pkg = test::temp_dir("proj") / "C.valtz";
@@ -272,6 +306,61 @@ TEST(project, subjects_reference_assets)
   sub.entries.clear();
   REQUIRE_OK(p.put_subject(sub));
   CHECK(p.subjects_referencing(desc->id)->empty());
+}
+
+TEST(project, asset_references_close_the_whole_graph)
+{
+  auto pkg = test::temp_dir("proj") / "Refs.valtz";
+  auto pr = Project::create(pkg, "Refs");
+  REQUIRE_OK(pr);
+  Project& p = **pr;
+  auto src = p.add_text("source", "referenced everywhere");
+  REQUIRE_OK(src);
+
+  // A layer showing it.
+  Asset holder;
+  holder.name = "holder";
+  holder.kind = AssetKind::Image;
+  holder.cls = AssetClass::Still;
+  auto made = p.add_asset(holder);
+  REQUIRE_OK(made);
+  Layer layer;
+  layer.id = "layer-1";
+  layer.source = src->id;
+  REQUIRE_OK(p.set_layers(made->id, {layer}));
+
+  // A subject entry naming it.
+  auto s = p.create_subject("Source", "character");
+  REQUIRE_OK(s);
+  Subject sub = *s;
+  sub.entries.push_back({"reference", src->id, 0, ""});
+  REQUIRE_OK(p.put_subject(sub));
+
+  // A generate node using it as prompt, reference and result.
+  Json node = Json::object();
+  node["id"] = "gen-1";
+  node["target"] = "image";
+  node["prompt"] = src->id.str();
+  node["refs"] = Json::array({src->id.str()});
+  node["started"] = Json::object();
+  node["started"]["asset"] = src->id.str();
+  node["started"]["assets"] = Json::array({src->id.str()});
+  node["primary"] = src->id.str();
+  REQUIRE_OK(p.set_generate_nodes(Json::array({node})));
+
+  auto refs = p.asset_references(src->id);
+  REQUIRE_OK(refs);
+  auto has_kind = [&](const char* kind) {
+    return std::ranges::any_of(*refs,
+                               [&](const Project::AssetReference& r) {
+                                 return r.kind == kind;
+                               });
+  };
+  CHECK(has_kind("layer"));
+  CHECK(has_kind("subject"));
+  CHECK(has_kind("generate"));
+  // Nothing may be deleted out from under a reference.
+  CHECK(!p.remove_asset(src->id).ok());
 }
 
 // The generation history keeps its states by when they were -- not by
@@ -351,6 +440,27 @@ TEST(project, placement_policy)
   CHECK(!links_in_place(Placement::Copy, MediaType::Video));
 }
 
+TEST(project, import_dedupes_by_content_not_path)
+{
+  auto dir = test::temp_dir("dedup");
+  auto pkg = dir / "D.valtz";
+  auto pr = Project::create(pkg, "Dedup");
+  REQUIRE_OK(pr);
+  Project& p = **pr;
+  auto one = dir / "one.txt";
+  auto two = dir / "two.txt";
+  std::ofstream(one) << "same bytes";
+  std::ofstream(two) << "same bytes";
+  ImportOptions opts;
+  opts.placement = Placement::Copy;
+  auto a = p.import_file(one, opts);
+  REQUIRE_OK(a);
+  auto b = p.import_file(two, opts);
+  REQUIRE_OK(b);
+  CHECK(b->id == a->id);
+  CHECK(p.assets()->size() == 1);
+}
+
 TEST(project, linked_original_moves_changes_and_goes_missing)
 {
   auto dir = test::temp_dir("link");
@@ -366,8 +476,8 @@ TEST(project, linked_original_moves_changes_and_goes_missing)
   auto a = p.import_file(orig, opts);
   REQUIRE_OK(a);
   CHECK(a->linked);
-  // Nothing was copied into the package.
-  CHECK(std::filesystem::is_empty(p.blobs().root()));
+  // A snapshot is kept beside the link, so older versions stay readable.
+  CHECK(!std::filesystem::is_empty(p.blobs().root()));
   auto path = p.media_path(a->id);
   REQUIRE_OK(path);
   CHECK(std::filesystem::equivalent(*path, orig));
@@ -410,6 +520,11 @@ TEST(project, linked_original_moves_changes_and_goes_missing)
   REQUIRE_OK(p.refresh_link(a->id));
   CHECK(p.asset(a->id)->head == 2);
   CHECK(p.staleness(d->id)->reason == StaleReason::InputChanged);
+  // The first take is still readable by version pin.
+  auto old_path = p.media_path(a->id, 1);
+  REQUIRE_OK(old_path);
+  std::ifstream old_in(*old_path);
+  CHECK(old_in.good());
 
   // Gone.
   std::filesystem::remove(moved);

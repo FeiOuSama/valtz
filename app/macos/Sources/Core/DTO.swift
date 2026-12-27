@@ -821,6 +821,8 @@ struct GenerateNodeDTO: Decodable, Sendable, Hashable {
         var seed: Int64
         var seedGiven: Bool?
         var model: String?
+        /// The primary picked for an archived run; nil: its first result.
+        var primary: String?
     }
     var id: String
     /// "image" | "video" | "audio" -- or a prompt made: "bind" (a prompt
@@ -847,6 +849,9 @@ struct GenerateNodeDTO: Decodable, Sendable, Hashable {
     /// -1: random.
     var seed: Int64
     var started: Started?
+    /// Frozen runs archived by reset/duplicate, oldest first. Their
+    /// results remain attributable to this node after it is a draft.
+    var runs: [Started]?
     /// The result picked as the node's main display among `started.assets`;
     /// unset: the first result (`started.asset`).
     var primary: String?
@@ -1129,6 +1134,8 @@ struct AssetDTO: Decodable, Sendable, Identifiable, Hashable {
     var score: String?
     /// What it is beside its kind ("prompt": a captured prompt).
     var tags: [String]?
+    /// Subjects whose entries reference this asset, by id.
+    var subjects: [String]?
     /// A prompt's words, its media named by position
     /// ("<valtz_ref_img_0>"), and how much has been made from it -- once
     /// anything, it is kept as it is.

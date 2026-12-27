@@ -11061,6 +11061,10 @@ TEST(composition, a_generate_node_is_set_up_linked_and_started)
   const Json d = (*dup)["node"];
   CHECK(d["id"] != id);
   CHECK(!d.contains("started"));
+  CHECK(!d.contains("primary"));
+  REQUIRE(d.contains("runs") && d["runs"].is_array());
+  CHECK(d["runs"].size() == 1);
+  CHECK(d["runs"][0]["asset"] == result->str());
   CHECK(d["seed"] == -1);
   CHECK(d["model"] == "flux3-klein");
   CHECK(d["refs"] == Json::array({blue->str(), red->str()}));
@@ -11158,11 +11162,29 @@ TEST(composition, a_batch_start_records_every_result_and_primary_picks_one)
   REQUIRE_OK(reset);
   CHECK(!(*reset)["node"].contains("started"));
   CHECK(!(*reset)["node"].contains("primary"));
+  // The run is archived, not forgotten: its batch and chosen primary
+  // stay attributable to this node.
+  REQUIRE((*reset)["node"].contains("runs") &&
+          (*reset)["node"]["runs"].is_array());
+  CHECK((*reset)["node"]["runs"].size() == 1);
+  CHECK((*reset)["node"]["runs"][0]["asset"] ==
+        (*started)["node"]["started"]["asset"]);
+  CHECK((*reset)["node"]["runs"][0]["assets"] == assets);
+  CHECK((*reset)["node"]["runs"][0]["primary"] ==
+        assets[1].get<std::string>());
   REQUIRE_OK(op({{"action", "set"}, {"node", id},
                  {"settings", {{"seed", 9}}}}));
   auto rerun = op({{"action", "start"}, {"node", id}});
   REQUIRE_OK(rerun);
   CHECK((*rerun)["node"]["started"]["seed"] == 9);
+  // A second reset appends the new run instead of replacing history.
+  auto reset_again = op({{"action", "reset"}, {"node", id}});
+  REQUIRE_OK(reset_again);
+  REQUIRE((*reset_again)["node"].contains("runs") &&
+          (*reset_again)["node"]["runs"].is_array());
+  CHECK((*reset_again)["node"]["runs"].size() == 2);
+  CHECK((*reset_again)["node"]["runs"][0]["assets"] == assets);
+  CHECK((*reset_again)["node"]["runs"][1]["seed"] == 9);
 }
 
 TEST(composition, a_prompt_can_be_shared_by_generation_nodes)

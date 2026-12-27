@@ -371,6 +371,9 @@ struct AssetVersion {
   Json                       executed = Json::object();  // params as run
   std::vector<ResolvedInput> inputs;
   ContentHash                fingerprint;
+  // The model weights' digest the fingerprint was taken with, kept so
+  // staleness can recompute it instead of trusting it blind.
+  std::string                model_digest;
   std::string                engine;   // e.g. "vpipe 0.1 (55b66ae2)"
   std::string                host;     // which Mac built it
   ContentHash                content;  // hash of the produced bytes

@@ -1356,6 +1356,10 @@ public:
   // The asset gone -- refused while another asset is built from it or
   // shows it on a layer, and for the project's composition.
   Status remove_asset(ProjectId, AssetId);
+  // The closed reference list for an asset, as JSON: kind, source,
+  // detail and blocking -- the same view Project::asset_references
+  // gives, for callers that do not want a second scan.
+  Result<Json> asset_references(ProjectId, AssetId) const;
 
   // THE SCRATCH TRAY (DESIGN §10a Gen; scratch.cc): a generation asked
   // with `scratch` (the Gen screen's) is tagged "scratch" -- no part of
@@ -1702,6 +1706,9 @@ public:
     std::string layer;            // an operation on a layer: "" layer 0
     std::string model = "auto";
     Json        options = Json::object();
+    // Caller-supplied idempotency key: a repeat call while its job
+    // runs returns the first result instead of making a second.
+    std::string key;
   };
   struct AssetOpResult {
     std::vector<AssetId> made;    // in the operation's `makes` order
@@ -4433,6 +4440,8 @@ private:
   std::unique_ptr<engine::Engine>    _engine;
   EventBus                           _bus;
   JobTable                           _jobs;
+  mutable std::mutex                 _asset_op_mu;
+  std::map<std::string, AssetOpResult> _asset_op_results;
   std::string                        _host;
   std::unique_ptr<FleetHost>         _fleet_host;
   std::unique_ptr<fleet::ShareServer> _share;

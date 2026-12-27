@@ -110,6 +110,7 @@ enum class StaleReason : std::uint8_t {
   InputChanged,
   InputStale,    // an upstream derived input is itself stale
   InputMissing,  // an input asset was deleted or has no version
+  BuildChanged,  // the recorded fingerprint no longer matches its recipe
 };
 
 const char* to_str(StaleReason);
@@ -321,6 +322,18 @@ public:
   Result<ContentHash> content_key(AssetId, std::uint32_t version = 0) const;
   // Direct (or all transitive) derived assets that consume `asset`.
   Result<std::vector<AssetId>> dependents(AssetId, bool transitive) const;
+  // Every structural reference to `asset`, one closed view: recipes
+  // (via dependents), layers, beats/bookmarks, subjects, generate
+  // nodes (prompt, refs, started and archived runs) and 3-D scenes.
+  // History entries are provenance only and do not block removal.
+  struct AssetReference {
+    std::string kind;    // recipe | layer | beats | bookmark | subject |
+                         // generate | scene | material | history
+    std::string source;  // the owning asset's id, "" for subject/generate
+    std::string detail;  // subject / generate-node / layer / object id
+    bool        blocking = true;
+  };
+  Result<std::vector<AssetReference>> asset_references(AssetId) const;
   // Everything that must be rebuilt, in dependency order, to bring
   // `targets` up to date. Fresh assets are omitted.
   Result<std::vector<BuildStep>>

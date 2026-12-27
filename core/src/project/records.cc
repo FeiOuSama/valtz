@@ -610,6 +610,7 @@ to_json(Json& j, const AssetVersion& v)
     {"executed", v.executed},
     {"inputs", v.inputs},
     {"fingerprint", v.fingerprint},
+    {"model_digest", v.model_digest},
     {"engine", v.engine},
     {"host", v.host},
     {"content", v.content},
@@ -633,14 +634,16 @@ from_json(const Json& j, AssetVersion& v)
   v.executed = jget(j, "executed", Json::object());
   v.inputs = jget(j, "inputs", std::vector<ResolvedInput>{});
   v.fingerprint = jget(j, "fingerprint", ContentHash{});
+  v.model_digest = jget<std::string>(j, "model_digest", "");
   v.engine = jget<std::string>(j, "engine", "");
   v.host = jget<std::string>(j, "host", "");
   v.content = jget(j, "content", ContentHash{});
   v.timing = jget(j, "timing", Json::object());
   v.outputs = jget(j, "outputs", Json::object());
   v.rest = rest_of(j, {"asset", "number", "blob", "info", "created",
-                       "recipe", "executed", "inputs", "fingerprint",
-                       "engine", "host", "content", "timing", "outputs"});
+                        "recipe", "executed", "inputs", "fingerprint",
+                        "model_digest", "engine", "host", "content",
+                        "timing", "outputs"});
 }
 
 void

@@ -527,6 +527,26 @@ Controller::generate_node_op(ProjectId pid, const Json& req)
     }
     return make_error(Code::NotFound, "no such generate node");
   };
+  // Move a frozen run into the node's history: the results stay
+  // attributable to this node after it becomes a draft again, with
+  // the primary picked for that run kept beside its batch.
+  auto archive_started = [](Json& n) {
+    if (!n.contains("started")) {
+      return;
+    }
+    Json run = n["started"];
+    if (auto primary = jget<std::string>(n, "primary", "");
+        !primary.empty()) {
+      run["primary"] = primary;
+    }
+    Json& runs = n["runs"];
+    if (!runs.is_array()) {
+      runs = Json::array();
+    }
+    runs.push_back(std::move(run));
+    n.erase("started");
+    n.erase("primary");
+  };
   // A bound node's row refused, naming its prompt.
   auto bound_row = [&](const Json& n) -> Status {
     const auto pa = AssetId::parse(jget<std::string>(n, "prompt", ""));
@@ -639,7 +659,7 @@ Controller::generate_node_op(ProjectId pid, const Json& req)
       n["seed"] = jget(st, "seed_given", false)
                       ? jget<std::int64_t>(st, "seed", -1)
                       : std::int64_t{-1};
-      n.erase("started");
+      archive_started(n);
     }
     const auto at = std::ranges::find_if(nodes, [&](const Json& x) {
       return jget<std::string>(x, "id", "") == id;
@@ -676,10 +696,9 @@ Controller::generate_node_op(ProjectId pid, const Json& req)
     out = *n;
   } else if (action == "reset") {
     // Back to a draft: a made node may be edited and run again.
-    // Its results stay as assets; only the frozen run is forgotten.
+    // Its results stay as assets; the frozen run moves to history.
     VALTZ_ASSIGN(Json* n, find());
-    n->erase("started");
-    n->erase("primary");
+    archive_started(*n);
     out = *n;
   } else {
     VALTZ_ASSIGN(Json* n, find());

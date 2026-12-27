@@ -93,6 +93,7 @@ struct CanvasGraphSignature: Hashable {
     var hidden: [String] = []
     var removed: [String] = []
     var generations: [String] = []
+    var atlasEdges: [String] = []
 }
 
 /// Memoises one derived value until any of its inputs change.
@@ -174,8 +175,15 @@ struct CanvasBoardViewState: Equatable {
     /// cards. The single source of truth for data-flow edges.
     func derivedEdges<G: CanvasGenerateGraphNode>(
         generations: [G],
+        atlasNodes: [CanvasAtlasNode] = [],
+        atlasEdges: [CanvasAtlasEdge] = [],
         roleForReference: (G, String) -> String? = { _, _ in nil }
     ) -> [CanvasEdge] {
+        if !atlasEdges.isEmpty {
+            return coreEdges(generations: generations,
+                             nodes: atlasNodes, edges: atlasEdges,
+                             roleForReference: roleForReference)
+        }
         let visible = visibleNodes(generations: generations)
         let assetCards = Set(visible.compactMap { node -> String? in
             guard node.kind == .asset, let assetId = node.assetId else {
@@ -190,15 +198,41 @@ struct CanvasBoardViewState: Equatable {
             roleForReference: roleForReference)
     }
 
+    /// Core atlas edges projected onto the visible cards only.
+    func coreEdges<G: CanvasGenerateGraphNode>(
+        generations: [G], nodes: [CanvasAtlasNode],
+        edges: [CanvasAtlasEdge],
+        roleForReference: (G, String) -> String? = { _, _ in nil }
+    ) -> [CanvasEdge] {
+        let visible = visibleNodes(generations: generations)
+        let assetIDs = Set(visible.compactMap { node -> String? in
+            guard node.kind == .asset else { return nil }
+            return node.assetId
+        })
+        let generationIDs = Set(visible.compactMap { node -> String? in
+            guard node.kind == .generation else { return nil }
+            return node.generateNodeId
+        })
+        return CanvasGraph.coreEdges(
+            nodes: nodes, edges: edges, generations: generations,
+            visibleAssetIDs: assetIDs,
+            visibleGenerationIDs: generationIDs,
+            roleForReference: roleForReference)
+    }
+
     /// Derived edges plus manual board edges, restricted to endpoints
     /// that are actually visible.
     func visibleEdges<G: CanvasGenerateGraphNode>(
         generations: [G],
+        atlasNodes: [CanvasAtlasNode] = [],
+        atlasEdges: [CanvasAtlasEdge] = [],
         roleForReference: (G, String) -> String? = { _, _ in nil }
     ) -> [CanvasEdge] {
         let visibleIDs = Set(visibleNodes(generations: generations).map(\.id))
         return CanvasGraph.unifiedEdges(
                 derived: derivedEdges(generations: generations,
+                                      atlasNodes: atlasNodes,
+                                      atlasEdges: atlasEdges,
                                       roleForReference: roleForReference),
                 manual: manualEdges.filter {
                     visibleIDs.contains($0.from)

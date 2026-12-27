@@ -141,6 +141,11 @@ final class AppModel: TuningHost {
         set { canvasBoardState.visibility = newValue }
     }
     var canvasGenerateNodes: [GenerateNodeDTO] = []
+    /// Core's authoritative atlas projection for the canvas: nodes and
+    /// edges from the last refresh, used instead of re-deriving slots
+    /// from generate-node fields.
+    @ObservationIgnored var canvasAtlasNodes: [CanvasAtlasNode] = []
+    @ObservationIgnored var canvasAtlasEdges: [CanvasAtlasEdge] = []
     /// A newly created prompt whose first link failed. Reuse it on the next
     /// commit instead of leaving an unlinked asset and creating another.
     @ObservationIgnored var canvasPendingPromptAssets:
@@ -761,7 +766,8 @@ final class AppModel: TuningHost {
                       options: [String: Any] = [:]) -> CoreReply? {
         guard let core, let projectId else { return nil }
         var req: [String: Any] = ["project": projectId, "operation": name,
-                                  "asset": asset]
+                                  "asset": asset,
+                                  "key": "\(name)|\(asset)|\(layer ?? "")|\(model ?? "auto")"]
         if let layer { req["layer"] = layer }
         if let model { req["model"] = model }
         if !options.isEmpty { req["options"] = options }

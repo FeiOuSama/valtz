@@ -117,6 +117,45 @@ enum CanvasAssetLifecycle {
     }
 }
 
+/// A frozen run's results, as archived by Core's reset/duplicate.
+struct CanvasRunRecord: Equatable {
+    let assets: [String]
+    let primary: String?
+}
+
+enum CanvasRunHistory {
+    /// Current results first, then archived runs in order, each asset
+    /// once: a reset never makes a batch disappear from attribution.
+    static func allResults(current: [String],
+                           prior: [CanvasRunRecord]) -> [String] {
+        var seen: Set<String> = []
+        var out: [String] = []
+        for assetID in current + prior.flatMap(\.assets)
+        where seen.insert(assetID).inserted {
+            out.append(assetID)
+        }
+        return out
+    }
+}
+
+/// A Core atlas node, reduced to what the canvas needs: its asset
+/// (for `a:` nodes) and the generate node it represents, if any.
+struct CanvasAtlasNode: Equatable {
+    let id: String
+    let asset: String?
+    let generateID: String?
+    let into: String?
+}
+
+/// A Core atlas edge, reduced to its endpoints and role.
+struct CanvasAtlasEdge: Equatable {
+    let fromNode: String
+    let toNode: String
+    let kind: String
+    let role: String?
+    let index: Int?
+}
+
 /// Transient state for a double-click on empty canvas. The screen location
 /// anchors the picker; the world location is used when a node is chosen.
 struct CanvasBlankCanvasInteraction: Equatable {
@@ -513,6 +552,80 @@ enum CanvasNodeAspect {
                 out.append(CanvasEdge(
                     id: "edge:made:\(gen.id):\(made)",
                     from: "gen:\(gen.id)", to: "asset:\(made)", role: "made"))
+            }
+        }
+        return out
+    }
+
+    /// Project Core's atlas edges onto visible canvas cards. Only edges
+    /// that touch a generation card survive: recipe `input` edges become
+    /// asset-to-generation links, and a generate op's `made` edge becomes
+    /// generation-to-result. Other atlas structure (layers, flatten
+    /// notes) is not a canvas concept.
+    static func coreEdges<G: CanvasGenerateGraphNode>(
+        nodes: [CanvasAtlasNode], edges: [CanvasAtlasEdge],
+        generations: [G],
+        visibleAssetIDs: Set<String>? = nil,
+        visibleGenerationIDs: Set<String>? = nil,
+        roleForReference: (G, String) -> String? = { _, _ in nil }
+    ) -> [CanvasEdge] {
+        let byID = Dictionary(uniqueKeysWithValues:
+            nodes.map { ($0.id, $0) })
+        func assetID(for nodeID: String) -> String? {
+            guard let node = byID[nodeID] else { return nil }
+            if let asset = node.asset { return asset }
+            if node.id.hasPrefix("a:") {
+                return String(node.id.dropFirst(2))
+            }
+            return nil
+        }
+        func generateID(for nodeID: String) -> String? {
+            guard let node = byID[nodeID] else { return nil }
+            if let generateID = node.generateID { return generateID }
+            if node.id.hasPrefix("g:") {
+                return String(node.id.dropFirst(2))
+            }
+            return nil
+        }
+        func assetVisible(_ id: String) -> Bool {
+            visibleAssetIDs?.contains(id) ?? true
+        }
+        func generationVisible(_ id: String) -> Bool {
+            visibleGenerationIDs?.contains(id) ?? true
+        }
+        var out: [CanvasEdge] = []
+        for edge in edges {
+            switch edge.kind {
+            case "input":
+                guard let sourceAsset = assetID(for: edge.fromNode),
+                      let targetGen = generateID(for: edge.toNode),
+                      assetVisible(sourceAsset),
+                      generationVisible(targetGen) else { continue }
+                let role: String
+                if edge.role == "prompt" {
+                    role = "prompt"
+                } else if let gen = generations.first(
+                    where: { $0.id == targetGen }),
+                    let refined = roleForReference(gen, sourceAsset) {
+                    role = refined
+                } else {
+                    role = edge.role ?? "reference"
+                }
+                out.append(CanvasEdge(
+                    id: "edge:core:\(edge.fromNode)->\(edge.toNode):\(role)",
+                    from: "asset:\(sourceAsset)",
+                    to: "gen:\(targetGen)", role: role))
+            case "made":
+                guard let sourceGen = generateID(for: edge.fromNode),
+                      let targetAsset = assetID(for: edge.toNode),
+                      generationVisible(sourceGen),
+                      assetVisible(targetAsset) else { continue }
+                out.append(CanvasEdge(
+                    id: "edge:core:\(edge.fromNode)->\(edge.toNode):made",
+                    from: "gen:\(sourceGen)",
+                    to: "asset:\(targetAsset)", role: "made"))
+            default:
+                continue
             }
         }
         return out

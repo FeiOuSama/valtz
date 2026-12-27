@@ -325,16 +325,24 @@ extension AppModel {
         return used
     }
 
-    /// How many are stale (the snapshot hooks' summary).
-    var staleCount: Int {
+    /// How many generations are unused (the snapshot hooks' summary).
+    /// Content staleness is Core's `stale` field, a different concept.
+    var unusedCount: Int {
         let used = assetsInUse
-        return assets.filter { isStale($0, used: used) }.count
+        return assets.filter { isUnusedGeneration($0, used: used) }.count
     }
 
     /// A GENERATION the project no longer uses -- replaced by another,
-    /// nothing made from it, in no prompt: STALE. It stays until removed.
-    func isStale(_ a: AssetDTO, used: Set<String>) -> Bool {
+    /// nothing made from it, in no prompt. It stays until removed.
+    func isUnusedGeneration(_ a: AssetDTO, used: Set<String>) -> Bool {
         a.isGeneration && a.head > 0 && !used.contains(a.id)
+    }
+
+    /// Core's content staleness: the head was not built by the current
+    /// recipe and inputs. Distinct from being unused.
+    func isContentStale(_ a: AssetDTO) -> Bool {
+        guard let stale = a.stale else { return false }
+        return stale != "fresh" && stale != "unknown"
     }
 
     // MARK: Viewing an asset (a single click)
@@ -694,16 +702,25 @@ extension AppModel {
             flash(why, level: .warning)
             return
         }
+        guard let core, let projectId else { return }
+        // Delete first: a refused Core removal leaves the stage and the
+        // prompt row exactly as they were.
+        let r = core.assetOp(project: projectId, "remove", ["asset": id])
+        if !r.ok {
+            flash(r.message, level: .error)
+            return
+        }
         // Only looked at -- on the stage, in the prompt's row: let go of
-        // there first. (The Atlas called such a leaf removable and greyed
-        // its Remove: what the Edit stage showed, out of sight there.)
+        // there now that the asset is gone. (The Atlas called such a leaf
+        // removable and greyed its Remove: what the Edit stage showed,
+        // out of sight there.)
         if viewedAsset == id { endViewing() }
         if stageAssetId == id { clearStage() }
         for item in promptAttachments where assetId(of: item) == id {
             removeReference(item.id)
         }
         removeFromGenStage(id)
-        assetListOp("remove", ["asset": id])
+        reloadAssets()
     }
 
     /// Why `id` may not go, said: a part of another asset -- made from
@@ -714,9 +731,23 @@ extension AppModel {
         let name = asset(id: id)?.name ?? ""
         if let o = assets.first(where: {
             $0.id != id && ($0.inputAssets.contains(id)
-                || ($0.layers ?? []).contains { $0.source == id })
+                || ($0.layers ?? []).contains { $0.source == id }
+                || $0.beats == id
+                || ($0.bookmarks ?? []).contains(id))
         }) {
             return String(localized: "\(name) is a part of \(o.name): remove that first, or take it off its layer.")
+        }
+        if canvasGenerateNodes.contains(where: {
+            $0.prompt == id || $0.refs.contains(id)
+                || $0.primary == id
+                || $0.started?.asset == id
+                || ($0.started?.assets ?? []).contains(id)
+                || ($0.runs ?? []).contains {
+                    $0.asset == id || $0.primary == id
+                        || ($0.assets ?? []).contains(id)
+                }
+        }) {
+            return String(localized: "\(name) is used by a generation: remove it from the node first.")
         }
         if task(of: id) != nil {
             return String(localized: "\(name) is being made: stop its task first.")
@@ -729,9 +760,9 @@ extension AppModel {
     }
 
     /// Every stale generation, removed.
-    func removeStaleAssets() {
+    func removeUnusedAssets() {
         let used = assetsInUse
-        for a in assets where isStale(a, used: used) {
+        for a in assets where isUnusedGeneration(a, used: used) {
             assetListOp("remove", ["asset": a.id], reload: false)
         }
         reloadAssets()
@@ -1133,7 +1164,7 @@ struct AssetsSection: View {
         let all = model.listedAssets
         // By id: a row asks of the set (of 16 000, each row asked of an
         // array of them).
-        let stale = Set(all.filter { model.isStale($0, used: used) }
+        let unused = Set(all.filter { model.isUnusedGeneration($0, used: used) }
             .map(\.id))
         // The filter: the rows whose name -- or whose folder's -- has
         // every word typed; a folder holding none is left out, the others
@@ -1180,9 +1211,9 @@ struct AssetsSection: View {
                     importFiles()
                 }
                 Spacer()
-                if !stale.isEmpty {
-                    Button("Remove Unused (\(stale.count))") {
-                        model.removeStaleAssets()
+                if !unused.isEmpty {
+                    Button("Remove Unused (\(unused.count))") {
+                        model.removeUnusedAssets()
                     }
                     .buttonStyle(.borderless)
                     .help("Remove every generation nothing uses any more")
@@ -1242,10 +1273,10 @@ struct AssetsSection: View {
                 Group {
                     if model.assetsGrid {
                         grid(views: views, shown: shown, folders: folders,
-                             stale: stale, used: used, filtering: filtering)
+                             stale: unused, used: used, filtering: filtering)
                     } else {
                         list(views: views, shown: shown, folders: folders,
-                             stale: stale, used: used, filtering: filtering)
+                             stale: unused, used: used, filtering: filtering)
                     }
                 }
                 // The title bar's search's current asset: in sight -- in
@@ -2294,6 +2325,27 @@ private struct AssetRow: View {
                     .background(Capsule().fill(
                         Color.orange.opacity(0.15)))
                     .help("Nothing uses this generation any more: not the stage, the prompt or another asset. It stays until you remove it.")
+            }
+            if let subjects = a.subjects, !subjects.isEmpty {
+                Text(String(format: String(localized: "%d subjects"),
+                            subjects.count))
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.purple)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(
+                        Color.purple.opacity(0.15)))
+                    .help("Referenced by a subject: its look, voice and outfit stay consistent.")
+            }
+            if let reason = a.stale, reason != "fresh", reason != "unknown" {
+                Text("Stale")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(.yellow)
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(
+                        Color.yellow.opacity(0.15)))
+                    .help("Its head was not built by the current recipe and inputs: \(reason).")
             }
     }
 

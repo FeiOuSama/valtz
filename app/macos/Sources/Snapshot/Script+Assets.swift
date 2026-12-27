@@ -530,7 +530,7 @@ extension AppDelegate {
                     }
                     print("snapshot: assets-order \(step) sort=\(s.key.rawValue):\(s.ascending ? "asc" : "desc") folders=\(s.foldersFirst ? "top" : "mixed") order=\(names.joined(separator: "|").replacingOccurrences(of: " ", with: "_"))")
                 case "remove": m.removeAsset(arg)
-                case "remove-stale": m.removeStaleAssets()
+                case "remove-stale": m.removeUnusedAssets()
                 // "filter:<words>" the list's filter field (none:
                 // cleared), printing the rows it keeps -- and the
                 // folders, `+` held open by it.

@@ -34,7 +34,7 @@ bool
 drawn(const Asset& a)
 {
   return a.cls == AssetClass::Still || a.cls == AssetClass::Composition ||
-         a.cls == AssetClass::Markup;
+         a.cls == AssetClass::Markup || a.cls == AssetClass::Scene;
 }
 
 }
@@ -55,6 +55,10 @@ Project::content_key_(const db::Txn& txn, AssetId id, std::uint32_t version,
     return ContentHash::of(std::format(
         "markup|{}|{}x{}|{}", mk.raster.hash.hex(), mk.width, mk.height,
         to_text(mk.objects)));
+  }
+  if (a->cls == AssetClass::Scene) {
+    return ContentHash::of(to_text(
+        media::to_json(a->scene.value_or(media::Scene{}))));
   }
   if (!drawn(*a)) {
     const std::uint32_t n = version ? version : a->head;
@@ -186,6 +190,14 @@ Project::staleness_(const db::Txn& txn, AssetId id, int depth) const
     if (built == head->inputs.end() || built->hash != iv->content) {
       return Staleness{StaleReason::InputChanged, in.asset};
     }
+  }
+  // The fingerprint is the build's identity: if it no longer matches
+  // what the current recipe and recorded inputs give, the head was
+  // not built by what the project now says.
+  if (!head->fingerprint.is_zero() &&
+      fingerprint(*r, head->inputs, head->model_digest) !=
+          head->fingerprint) {
+    return Staleness{StaleReason::BuildChanged, {}};
   }
   return Staleness{};
 }

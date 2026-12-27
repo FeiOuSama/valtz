@@ -107,11 +107,32 @@ BlobStore::adopt_file(const fs::path& tmp_file, std::string_view ext,
     return make_error(Code::Io, ec.message());
   }
   BlobRef ref{h, size, std::string(ext)};
-  if (contains(ref)) {
-    // Identical content is already stored (here or in a read root);
-    // drop the duplicate.
+  // Dedup by content alone: the same bytes under another extension
+  // are the same blob, not a second copy.
+  auto by_hash = [&](const fs::path& root) -> std::optional<BlobRef> {
+    const fs::path dir = under(root, h, "").parent_path();
+    std::error_code ec2;
+    if (!fs::is_directory(dir, ec2)) {
+      return std::nullopt;
+    }
+    for (const auto& entry : fs::directory_iterator(dir, ec2)) {
+      if (entry.is_regular_file(ec2) &&
+          entry.path().stem().string() == h.hex()) {
+        return BlobRef{h, fs::file_size(entry.path(), ec2),
+                       lower_ext(entry.path())};
+      }
+    }
+    return std::nullopt;
+  };
+  if (auto found = by_hash(_root)) {
     fs::remove(tmp_file, ec);
-    return ref;
+    return *found;
+  }
+  for (const auto& r : _read) {
+    if (auto found = by_hash(r)) {
+      fs::remove(tmp_file, ec);
+      return *found;
+    }
   }
   fs::path dst = under(_root, ref.hash, ref.ext);
   fs::create_directories(dst.parent_path(), ec);

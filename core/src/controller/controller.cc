@@ -2762,7 +2762,6 @@ Controller::rename_asset(ProjectId pid, AssetId aid, std::string name)
 Status
 Controller::remove_asset(ProjectId pid, AssetId aid)
 {
-  auto undo = command_(pid, "asset.remove", aid);
   project::Project* p = project(pid);
   if (!p) {
     return make_error(Code::NotFound, msg::kProjectNotOpen);
@@ -2771,25 +2770,39 @@ Controller::remove_asset(ProjectId pid, AssetId aid)
   if (project_composition(pid) == aid) {
     return make_error(Code::Busy, msg::kProjectCompositionStays);
   }
-  VALTZ_ASSIGN(auto all, p->assets());
-  for (const auto& o : all) {
-    if (o.id == aid) {
-      continue;
-    }
-    for (const auto& l : o.layers) {
-      if (l.source == aid) {
-        return make_error(Code::Busy, msg::kAssetInUse, {{"name", a.name}});
-      }
+  // Validate before opening the undo command so a refused removal
+  // leaves no empty command behind.
+  VALTZ_ASSIGN(auto refs, p->asset_references(aid));
+  for (const auto& r : refs) {
+    if (r.blocking) {
+      return make_error(Code::Busy, msg::kAssetInUse, {{"name", a.name}});
     }
   }
+  auto undo = command_(pid, "asset.remove", aid);
   if (auto st = p->remove_asset(aid); !st.ok()) {
     return st.error().code == Code::Busy
-               ? make_error(Code::Busy, msg::kAssetInUse, {{"name", a.name}})
-               : st;
+                ? make_error(Code::Busy, msg::kAssetInUse, {{"name", a.name}})
+                : st;
   }
   post_("assets.changed", JobId{}, {{"project", pid}, {"asset", aid},
                                     {"reason", "removed"}});
   return ok_status();
+}
+
+Result<Json>
+Controller::asset_references(ProjectId pid, AssetId aid) const
+{
+  project::Project* p = project(pid);
+  if (!p) {
+    return make_error(Code::NotFound, msg::kProjectNotOpen);
+  }
+  VALTZ_ASSIGN(auto refs, p->asset_references(aid));
+  Json out = Json::array();
+  for (const auto& r : refs) {
+    out.push_back({{"kind", r.kind}, {"source", r.source},
+                   {"detail", r.detail}, {"blocking", r.blocking}});
+  }
+  return out;
 }
 
 namespace {
@@ -13478,6 +13491,18 @@ Controller::run_asset_operation(AssetOpRequest req)
   if (!req.options.is_object()) {
     req.options = Json::object();
   }
+  if (!req.key.empty()) {
+    std::lock_guard lk(_asset_op_mu);
+    auto it = _asset_op_results.find(req.key);
+    if (it != _asset_op_results.end()) {
+      auto job = _jobs.get(it->second.job);
+      if (job && (job->state == JobState::Queued ||
+                  job->state == JobState::Running)) {
+        return it->second;
+      }
+    }
+  }
+  auto dispatch = [&]() -> Result<AssetOpResult> {
   if (op->name == "transcribe") {
     return transcribe_(req, *p, a);
   }
@@ -13506,6 +13531,13 @@ Controller::run_asset_operation(AssetOpRequest req)
     return to_3d_(req, *op, *p, a);
   }
   return upscale_(req, *p, a);
+  };
+  auto result = dispatch();
+  if (result.ok() && !req.key.empty()) {
+    std::lock_guard lk(_asset_op_mu);
+    _asset_op_results[req.key] = *result;
+  }
+  return result;
 }
 
 Json

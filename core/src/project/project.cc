@@ -35,6 +35,7 @@ to_str(StaleReason r)
   case StaleReason::InputChanged:  return "input changed";
   case StaleReason::InputStale:    return "input is stale";
   case StaleReason::InputMissing:  return "input missing";
+  case StaleReason::BuildChanged:  return "build changed";
   }
   return "?";
 }
@@ -388,11 +389,26 @@ Project::import_file(const fs::path& src, const ImportOptions& opts)
       return make_error(Code::NotFound,
                         std::format("cannot stat {}", src.string()));
     }
-    VALTZ_ASSIGN(v.content, hash_file(src, opts.progress));
+    // A snapshot too: a version pin on an older take must stay readable
+    // after the original is edited (APFS clone: cheap until it changes).
+    VALTZ_ASSIGN(v.blob, _blobs.ingest_file(src, opts.progress));
+    v.content = v.blob.hash;
     a.link = {make_bookmark(src), stamp->size, stamp->mtime_ns};
   } else {
     VALTZ_ASSIGN(v.blob, _blobs.ingest_file(src, opts.progress));
     v.content = v.blob.hash;
+  }
+  // Content identity, not path: the same bytes imported twice are one
+  // asset, wherever they came from.
+  VALTZ_ASSIGN(auto existing, this->assets());
+  for (const auto& e : existing) {
+    if (e.head == 0) {
+      continue;
+    }
+    auto hv = version(e.id, e.head);
+    if (hv.ok() && hv->content == v.content) {
+      return e;
+    }
   }
 
   VALTZ_TRY(_env->write([&](db::Txn& txn) -> Status {
@@ -450,13 +466,14 @@ Project::refresh_link(AssetId id)
   // unchanged hash (touched, copied back) is still not a new version.
   std::optional<AssetVersion> fresh;
   if (chk.state == LinkState::Modified) {
-    VALTZ_ASSIGN(ContentHash h, hash_file(chk.path));
+    VALTZ_ASSIGN(BlobRef blob, _blobs.ingest_file(chk.path));
     VALTZ_ASSIGN(AssetVersion head, version(id));
-    if (h != head.content) {
+    if (blob.hash != head.content) {
       VALTZ_ASSIGN(media::MediaInfo info, media::probe_file(chk.path));
       AssetVersion v;
+      v.blob = blob;
       v.info = info;
-      v.content = h;
+      v.content = blob.hash;
       fresh = v;
     }
   }
@@ -853,6 +870,24 @@ Project::media_path(AssetId id, std::uint32_t number) const
 Result<fs::path>
 Project::media_path(const Asset& a, const AssetVersion& v) const
 {
+  // The HEAD of a linked asset is its original, checked as it stands;
+  // older versions read their snapshot blob.
+  if (a.linked && (v.number == 0 || v.number == a.head)) {
+    VALTZ_ASSIGN(LinkCheck chk, check_link(a.id));
+    switch (chk.state) {
+    case LinkState::Ok:
+    case LinkState::Relocated:
+      return chk.path;
+    case LinkState::Modified:
+      return make_error(Code::Corrupt, std::format(
+          "the original of {} changed since it was imported ({}); refresh "
+          "it to take the new content", a.name, chk.path.string()));
+    case LinkState::Missing:
+      break;
+    }
+    return make_error(Code::NotFound, msg::kMediaMissing,
+                      {{"name", a.name}, {"path", a.source_path}});
+  }
   if (!v.blob.empty()) {
     // A blob gone from the package (a project copied without it, a file
     // deleted by hand) is said by name, as a missing original is: not
@@ -869,26 +904,8 @@ Project::media_path(const Asset& a, const AssetVersion& v) const
   if (!a.linked) {
     return make_error(Code::NotFound, "asset version has no media");
   }
-  if (v.number != 0 && v.number != a.head) {
-    // Only the current bytes of a linked original exist anywhere.
-    return make_error(Code::NotFound, std::format(
-        "version {} of linked {} was replaced when the original changed",
-        v.number, a.name));
-  }
-  VALTZ_ASSIGN(LinkCheck chk, check_link(a.id));
-  switch (chk.state) {
-  case LinkState::Ok:
-  case LinkState::Relocated:
-    return chk.path;
-  case LinkState::Modified:
-    return make_error(Code::Corrupt, std::format(
-        "the original of {} changed since it was imported ({}); refresh "
-        "it to take the new content", a.name, chk.path.string()));
-  case LinkState::Missing:
-    break;
-  }
-  return make_error(Code::NotFound, msg::kMediaMissing,
-                    {{"name", a.name}, {"path", a.source_path}});
+  return make_error(Code::NotFound, std::format(
+      "version {} of linked {} has no snapshot", v.number, a.name));
 }
 
 Result<std::vector<MissingMedia>>
@@ -1143,9 +1160,10 @@ Project::resolve_inputs_(const db::Txn& txn, const Recipe& r) const
       return make_error(Code::NotFound, std::format(
           "input '{}' ({}) no longer exists", in.role, in.asset.str()));
     }
-    // A composition or a markup has no version: what it draws, keyed.
+    // A composition, markup or 3-D scene has no version: what it
+    // draws, keyed.
     if (a->cls == AssetClass::Still || a->cls == AssetClass::Composition ||
-        a->cls == AssetClass::Markup) {
+        a->cls == AssetClass::Markup || a->cls == AssetClass::Scene) {
       VALTZ_ASSIGN(ContentHash k, content_key_(txn, in.asset, 0, 0));
       out.push_back({in.role, in.asset, 0, k});
       continue;
@@ -1199,6 +1217,7 @@ Project::commit_build(AssetId id, BuildRecord b)
     v.executed = b.recipe.params;
     v.inputs = b.inputs;
     v.fingerprint = fingerprint(b.recipe, b.inputs, b.model_digest);
+    v.model_digest = b.model_digest;
     v.engine = b.engine;
     v.host = b.host;
     v.timing = b.timing;
@@ -1255,6 +1274,107 @@ Project::set_generate_nodes(const Json& nodes)
   return _env->write([&](db::Txn& txn) -> Status {
     return put_cbor(txn, _db.meta, db::as_bytes("generate_nodes"), nodes);
   });
+}
+
+Result<std::vector<Project::AssetReference>>
+Project::asset_references(AssetId id) const
+{
+  std::vector<Project::AssetReference> out;
+  VALTZ_TRY(_env->read([&](db::Txn& txn) -> Status {
+    Status st;
+    VALTZ_TRY(db::for_each_prefix(txn, _db.assets, {},
+        [&](const db::Cursor::Entry& e) {
+          auto j = from_cbor(e.value);
+          if (!j.ok()) {
+            st = j.error();
+            return false;
+          }
+          Asset a = j->get<Asset>();
+          if (a.id == id) {
+            return true;
+          }
+          for (const auto& l : a.layers) {
+            if (l.source == id) {
+              out.push_back({"layer", a.id.str(), l.id});
+            }
+          }
+          if (a.beats && *a.beats == id) {
+            out.push_back({"beats", a.id.str(), ""});
+          }
+          if (std::ranges::find(a.bookmarks, id) != a.bookmarks.end()) {
+            out.push_back({"bookmark", a.id.str(), ""});
+          }
+          if (a.scene) {
+            for (const auto& o : a.scene->objects) {
+              if (o.source == id.str()) {
+                out.push_back({"scene", a.id.str(), o.id});
+              }
+            }
+            for (const auto& m : a.scene->materials) {
+              if (m.base_color_texture == id.str()) {
+                out.push_back({"material", a.id.str(), m.id});
+              }
+            }
+          }
+          return true;
+        }));
+    if (!st.ok()) {
+      return st;
+    }
+    VALTZ_ASSIGN(db::Cursor c, txn.cursor(_db.subject_refs));
+    for (auto e = c.seek_exact(id_key(id)); e; e = c.next_dup()) {
+      auto sid = id_from_bytes<SubjectId>(e->value);
+      out.push_back({"subject", "", sid.str()});
+    }
+    auto mentions = [&](const Json& v) {
+      return v.is_string() && v.get<std::string>() == id.str();
+    };
+    auto mentions_any = [&](const Json& arr) {
+      if (!arr.is_array()) {
+        return false;
+      }
+      return std::ranges::any_of(arr, [&](const Json& v) {
+        return mentions(v);
+      });
+    };
+    VALTZ_ASSIGN(auto nodes_j, get_cbor(txn, _db.meta,
+                                        db::as_bytes("generate_nodes")));
+    if (nodes_j && nodes_j->is_array()) {
+      for (const auto& n : *nodes_j) {
+        bool hit = mentions(jget(n, "prompt", Json())) ||
+                   mentions(jget(n, "primary", Json())) ||
+                   mentions_any(jget(n, "refs", Json::array()));
+        Json started = jget(n, "started", Json::object());
+        hit = hit || mentions(jget(started, "asset", Json())) ||
+              mentions_any(jget(started, "assets", Json::array()));
+        for (const auto& run : jget(n, "runs", Json::array())) {
+          hit = hit || mentions(jget(run, "asset", Json())) ||
+                mentions_any(jget(run, "assets", Json::array())) ||
+                mentions(jget(run, "primary", Json()));
+        }
+        if (hit) {
+          out.push_back({"generate", "",
+                         jget<std::string>(n, "id", "")});
+        }
+      }
+    }
+    Status hst;
+    VALTZ_TRY(db::for_each_prefix(txn, _db.history, {},
+        [&](const db::Cursor::Entry& e) {
+          auto j = from_cbor(e.value);
+          if (!j.ok()) {
+            hst = j.error();
+            return false;
+          }
+          HistoryEntry h = j->get<HistoryEntry>();
+          if (h.asset == id || h.generation == id) {
+            out.push_back({"history", "", h.id.str(), false});
+          }
+          return true;
+        }));
+    return hst;
+  }));
+  return out;
 }
 
 Result<Json>
@@ -1354,6 +1474,14 @@ Project::share_version(AssetId dst, AssetId src, std::uint32_t number,
 Status
 Project::remove_asset(AssetId id)
 {
+  // One closed reference check: layers, subjects, generate nodes and
+  // scenes all block, not only recipe dependents.
+  VALTZ_ASSIGN(auto refs, asset_references(id));
+  for (const auto& r : refs) {
+    if (r.blocking) {
+      return make_error(Code::Busy, "asset is still referenced");
+    }
+  }
   std::vector<BlobRef> blobs;
   std::string name;
   std::string tags;

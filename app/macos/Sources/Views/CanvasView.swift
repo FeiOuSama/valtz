@@ -30,6 +30,9 @@ extension AppModel {
         canvasDetachedManualEdges = []
         canvasPersistedState = nil
         canvasGenerateNodes = []
+        canvasAtlasNodes = []
+        canvasAtlasEdges = []
+        canvasThumbnailCache = [:]
         canvasPendingPromptAssets = [:]
         canvasZoom = 1
         canvasOffset = .zero
@@ -84,24 +87,35 @@ extension AppModel {
     func applyCanvasSnapshot(_ snapshot: CanvasBoardSnapshot) {
         canvasBoardState = snapshot.boardState
         if let core, let projectId {
+            var failed = false
             for gen in canvasGenerateNodes {
                 let target = snapshot.generationRefs[gen.id] ?? []
                 guard gen.refs != target else { continue }
                 for assetID in gen.refs where !target.contains(assetID) {
-                    _ = core.generateNode(project: projectId, "unlink",
+                    if !core.generateNode(project: projectId, "unlink",
                                           ["node": gen.id,
-                                           "asset": assetID])
+                                           "asset": assetID]).ok {
+                        failed = true
+                    }
                 }
                 for assetID in target where !gen.refs.contains(assetID) {
-                    _ = core.generateNode(project: projectId, "link",
+                    if !core.generateNode(project: projectId, "link",
                                           ["node": gen.id,
-                                           "asset": assetID])
+                                           "asset": assetID]).ok {
+                        failed = true
+                    }
                 }
                 if target.count > 1 {
-                    _ = core.generateNode(project: projectId, "order",
+                    if !core.generateNode(project: projectId, "order",
                                           ["node": gen.id,
-                                           "refs": target])
+                                           "refs": target]).ok {
+                        failed = true
+                    }
                 }
+            }
+            if failed {
+                flash(String(localized: "Some canvas references did not restore"),
+                      level: .warning)
             }
         }
         refreshCanvasGenerateNodes()
@@ -320,6 +334,8 @@ extension AppModel {
             if projectChanged {
                 canvasGenerationPositions = [:]
                 canvasDetachedManualEdges = []
+                canvasAtlasNodes = []
+                canvasAtlasEdges = []
             }
             canvasBoardState = CanvasBoardViewState()
             if projectChanged { canvasSelected = [] }
@@ -348,12 +364,18 @@ extension AppModel {
                         canvasOffset = CGPoint(x: o[0], y: o[1])
                     }
                 }
+                // v2 restores the selection; v1 had none to restore.
+                if let selected = saved["selected"] as? [String] {
+                    canvasSelected = Set(selected).filter { id in
+                        loadedNodes.contains(where: { $0.id == id })
+                    }
+                }
             }
             if !projectChanged && !canvasDetachedManualEdges.isEmpty,
                !savedCanvasMatchesPrevious {
                 canvasDetachedManualEdges = []
             }
-            if !projectChanged {
+            if !projectChanged, canvasPersistedState?["selected"] == nil {
                 canvasSelected = previousSelection.filter { id in
                     canvasNodes.contains(where: { $0.id == id })
                 }
@@ -391,6 +413,16 @@ extension AppModel {
                   let graph = got.graph else { return }
             if self.adoptExternalCanvasIfNeeded() { return }
             self.canvasGenerateNodes = graph.nodes.compactMap(\.generate)
+            self.canvasAtlasNodes = graph.nodes.map {
+                CanvasAtlasNode(id: $0.id, asset: $0.asset,
+                                generateID: $0.generate?.id,
+                                into: $0.into)
+            }
+            self.canvasAtlasEdges = graph.edges.map {
+                CanvasAtlasEdge(fromNode: $0.from, toNode: $0.to,
+                                kind: $0.kind, role: $0.role,
+                                index: $0.index)
+            }
             self.canvasAtlasLoaded = true
             self.syncCanvasNodesFromGenerateNodes()
         }
@@ -436,14 +468,20 @@ extension AppModel {
                           "role": e.role])
         }
         let canvas: [String: Any] = [
-            "version": 1,
+            "version": 2,
             "nodes": nodes,
             "edges": edges,
             "hiddenGenerations": canvasVisibility.serializedIDs,
             "removedNodes": canvasVisibility.serializedRemovedNodeIDs,
+            "selected": canvasSelected.sorted(),
             "zoom": Double(canvasZoom),
             "offset": [Double(canvasOffset.x), Double(canvasOffset.y)],
         ]
+        // Reads that re-sync the board must not rewrite identical state:
+        // a refresh is not an edit.
+        guard !Self.canvasStatesEqual(canvas, canvasPersistedState) else {
+            return
+        }
         noteView(["canvas": canvas])
         canvasPersistedState = canvas
     }
@@ -575,6 +613,10 @@ extension AppModel {
                 + "\(gen.extra?.keyframes ?? ""):\(gen.prompt ?? "-"):"
                 + "\(gen.refs.joined(separator: ",")):\(kinds)"
         }
+        sig.atlasEdges = canvasAtlasEdges.map {
+            "\($0.fromNode)>\($0.toNode):\($0.kind):\($0.role ?? "-"):"
+                + "\($0.index.map { String($0) } ?? "-")"
+        }
         return sig
     }
 
@@ -584,15 +626,19 @@ extension AppModel {
         canvasEdgeCache.get(canvasGraphSignature) {
             canvasBoardState.visibleEdges(
                 generations: canvasGenerateNodes,
+                atlasNodes: canvasAtlasNodes,
+                atlasEdges: canvasAtlasEdges,
                 roleForReference: { canvasRole(assetId: $1, in: $0) })
         }
     }
 
-    /// Decode a thumbnail once per asset and size, shared by every card
-    /// that shows the same picture.
+    /// Decode a thumbnail once per asset, version and size, shared by
+    /// every card that shows the same picture.
     func canvasThumbnail(_ assetID: String,
                          maxPixels: Int) async -> CGImage? {
-        let key = "\(assetID):\(maxPixels)"
+        let stamp = asset(id: assetID)
+        let key = "\(assetID):\(maxPixels):\(stamp?.modified ?? 0):"
+            + "\(stamp?.head ?? 0)"
         if let cached = canvasThumbnailCache[key] { return cached }
         guard let core, let projectId else { return nil }
         let image = await Task.detached(priority: .utility) {
@@ -600,7 +646,12 @@ extension AppModel {
                            maxPixels: maxPixels)
                 .flatMap { AppModel.loadImage($0) }
         }.value
-        if let image { canvasThumbnailCache[key] = image }
+        if let image {
+            if canvasThumbnailCache.count >= 1024 {
+                canvasThumbnailCache.removeAll()
+            }
+            canvasThumbnailCache[key] = image
+        }
         return image
     }
 
@@ -769,6 +820,19 @@ extension AppModel {
                     let spot = canvasFreeSpot(
                         near: preferred, size: CGSize(width: 240, height: 150))
                     canvasNodes.append(.asset(ref, at: spot))
+                }
+            }
+            // Results get cards too, downstream of their producer, so
+            // Core's made edges have visible endpoints.
+            for result in canvasGenerationAllResults(gen)
+            where canvasNode(id: "asset:\(result)") == nil
+                && !canvasVisibility.isNodeRemoved("asset:\(result)") {
+                if let genNode = canvasNode(id: "gen:\(gen.id)") {
+                    let preferred = CGPoint(x: genNode.position.x + 360,
+                                            y: genNode.position.y + 40)
+                    let spot = canvasFreeSpot(
+                        near: preferred, size: CGSize(width: 240, height: 150))
+                    canvasNodes.append(.asset(result, at: spot))
                 }
             }
         }
@@ -1504,7 +1568,7 @@ extension AppModel {
     }
 
     /// A made node back to a draft, so it can be edited and run again:
-    /// its results stay as assets, only the frozen run is forgotten.
+    /// its results stay as assets and the frozen run moves to history.
     func resetCanvasGeneration(_ nodeId: String) {
         guard let core, let projectId else { return }
         let r = core.generateNode(project: projectId, "reset",
@@ -1538,6 +1602,16 @@ extension AppModel {
         guard let asset = asset(id: assetID) else { return false }
         if let state = asset.linkState, state != "ok" { return false }
         return asset.missing == nil && asset.stale == nil
+    }
+
+    /// Re-check a linked original: follow a move, snapshot an edit as a
+    /// new version, so pinned old versions stay readable.
+    func refreshCanvasAssetLink(_ assetID: String) {
+        guard let core, let projectId else { return }
+        let r = core.assetOp(project: projectId, "refresh-link",
+                             ["asset": assetID])
+        if r.ok { reloadAssets() }
+        else { flash(r.message, level: .error) }
     }
 
     func canvasRunParams(_ gen: GenerateNodeDTO) -> CanvasRunParams {
@@ -1698,6 +1772,24 @@ extension AppModel {
         return canvasGenerationResultAsset(gen).map { [$0] } ?? []
     }
 
+    /// Frozen runs archived by reset/duplicate, oldest first.
+    func canvasGenerationRunHistory(_ gen: GenerateNodeDTO)
+        -> [GenerateNodeDTO.Started] {
+        gen.runs ?? []
+    }
+
+    /// Current results plus archived runs' results, each asset once.
+    func canvasGenerationAllResults(_ gen: GenerateNodeDTO) -> [String] {
+        let prior = canvasGenerationRunHistory(gen).map {
+            CanvasRunRecord(
+                assets: $0.assets ?? ($0.asset.map { [$0] } ?? []),
+                primary: $0.primary)
+        }
+        return CanvasRunHistory.allResults(
+            current: canvasGenerationResults(gen), prior: prior)
+            .filter { asset(id: $0) != nil }
+    }
+
     /// The result shown as the node's main display: the picked
     /// `primary`, else the first result.
     func canvasGenerationDisplayAsset(_ gen: GenerateNodeDTO) -> String? {
@@ -1787,7 +1879,13 @@ extension GenerateNodeDTO: CanvasConnectionGeneration {}
 
 extension GenerateNodeDTO: CanvasResultHost {
     var resultAssets: [String] {
-        started?.assets ?? (started?.asset.map { [$0] } ?? [])
+        let current = started?.assets ?? (started?.asset.map { [$0] } ?? [])
+        let prior = (runs ?? []).map {
+            CanvasRunRecord(
+                assets: $0.assets ?? ($0.asset.map { [$0] } ?? []),
+                primary: $0.primary)
+        }
+        return CanvasRunHistory.allResults(current: current, prior: prior)
     }
     var primaryAsset: String? { primary ?? started?.asset }
 }
@@ -2213,6 +2311,21 @@ struct CanvasView: View {
                     }
                 }
                 .coordinateSpace(.named("canvas"))
+                .dropDestination(for: URL.self) { urls, _ in
+                    guard !urls.isEmpty else { return false }
+                    let job = model.importFiles(urls, placement: "copy")
+                    Task { @MainActor in
+                        let ids = await model.importedAssets(urls, job: job)
+                        for id in ids.compactMap({ $0 }) {
+                            model.addCanvasNode(kind: .asset, target: id,
+                                                at: model.canvasWorldPoint(
+                                                    forScreen: CGPoint(
+                                                        x: model.canvasViewportSize.width / 2,
+                                                        y: model.canvasViewportSize.height / 2)))
+                        }
+                    }
+                    return true
+                }
                 .gesture(MagnifyGesture()
                     .onChanged { value in
                         if pinch == nil {
@@ -2507,9 +2620,11 @@ struct CanvasView: View {
     private func edgesLayer(_ size: CGSize) -> some View {
         Canvas { context, _ in
             let viewport = CGRect(origin: .zero, size: size)
+            let visibleByID = Dictionary(uniqueKeysWithValues:
+                model.canvasVisibleNodes.map { ($0.id, $0) })
             for edge in model.canvasVisibleEdges {
-                guard let from = model.canvasVisibleNode(id: edge.from),
-                      let to = model.canvasVisibleNode(id: edge.to) else { continue }
+                guard let from = visibleByID[edge.from],
+                      let to = visibleByID[edge.to] else { continue }
                 let a = nodeRect(from)
                 let b = nodeRect(to)
                 guard CanvasGeometry.edgeVisible(from: a, to: b,
@@ -2781,6 +2896,28 @@ private struct CanvasAssetNode: View {
                 Spacer()
                 Button("×") { model.removeCanvasNode(node.id) }
                     .buttonStyle(.plain)
+            }
+            if asset.linked, let state = asset.linkState, state != "ok" {
+                HStack(spacing: 6) {
+                    Text(String(localized: "Link \(state)"))
+                        .font(.caption2)
+                        .foregroundStyle(.orange)
+                    Button(String(localized: "Repair link")) {
+                        model.refreshCanvasAssetLink(asset.id)
+                    }
+                    .font(.caption2)
+                    .buttonStyle(.borderless)
+                }
+            }
+            if asset.missing != nil {
+                Text(String(localized: "Missing"))
+                    .font(.caption2)
+                    .foregroundStyle(.red)
+            }
+            if let stale = asset.stale, stale != "fresh", stale != "unknown" {
+                Text(String(localized: "Stale: \(stale)"))
+                    .font(.caption2)
+                    .foregroundStyle(.yellow)
             }
             if asset.kind == "image", let thumb {
                 Image(decorative: thumb, scale: 1)
@@ -3487,6 +3624,15 @@ private struct CanvasGenerationInspector: View {
                                     .font(.caption2)
                                     .foregroundStyle(.secondary)
                             }
+                            let archivedRuns = model.canvasGenerationRunHistory(
+                                gen).count
+                            if archivedRuns > 0 {
+                                Text(String(format:
+                                    String(localized: "%d archived runs"),
+                                    archivedRuns))
+                                    .font(.caption2)
+                                    .foregroundStyle(.secondary)
+                            }
                             if let main = model.canvasGenerationDisplayAsset(gen) {
                                 let usedBy = CanvasGraph.assetUsage(
                                     for: main, hosts: model.canvasGenerateNodes)
@@ -3962,33 +4108,20 @@ private struct CanvasPreviewThumb: View {
         // does: a just-finished result may first arrive before its file
         // is readable, and a single attempt would stay grey forever.
         .task(id: "\(assetId)-\(model.asset(id: assetId)?.modified ?? 0)-\(model.asset(id: assetId)?.head ?? 0)") {
-            guard let core = model.core, let project = model.projectId else {
+            guard model.core != nil, model.projectId != nil else {
                 thumb = nil
                 return
             }
             let fallbackPath = model.asset(id: assetId)?.path
             for attempt in 0..<6 {
-                let image: CGImage? = await Task.detached(priority: .utility) {
-                    if let url = core.thumbnail(project: project,
-                                                asset: assetId,
-                                                maxPixels: 480),
-                       let image = AppModel.loadImage(url) {
-                        return image
-                    }
-                    if let url = core.thumbnail(project: project,
-                                                asset: assetId,
-                                                maxPixels: 480, plain: true),
-                       let image = AppModel.loadImage(url) {
-                        return image
-                    }
-                    if let fallbackPath,
-                       let image = AppModel.loadImage(
-                           URL(fileURLWithPath: fallbackPath)) {
-                        return image
-                    }
-                    return nil
-                }.value
-                if let image {
+                if let image = await model.canvasThumbnail(assetId,
+                                                           maxPixels: 480) {
+                    thumb = image
+                    return
+                }
+                if let fallbackPath,
+                   let image = AppModel.loadImage(
+                       URL(fileURLWithPath: fallbackPath)) {
                     thumb = image
                     return
                 }
@@ -4076,10 +4209,19 @@ private struct CanvasRefPicker: View {
     @Bindable var model: AppModel
     let generationID: String
     @Binding var isPresented: Bool
+    @State private var filter = ""
+
+    private var shownAssets: [AssetDTO] {
+        let words = AppModel.filterWords(filter)
+        guard !words.isEmpty else { return model.assets }
+        return model.assets.filter {
+            AppModel.matches(words, in: [$0.name, $0.kind, $0.folder])
+        }
+    }
 
     var body: some View {
         NavigationStack {
-            List(model.assets) { asset in
+            List(shownAssets) { asset in
                 Button {
                     model.connectCanvas(from: "asset:\(asset.id)",
                                         to: "gen:\(generationID)")
@@ -4099,6 +4241,8 @@ private struct CanvasRefPicker: View {
                 .buttonStyle(.plain)
             }
             .navigationTitle(String(localized: "Reference Content"))
+            .searchable(text: $filter,
+                        prompt: String(localized: "Filter by name or kind"))
         }
         .frame(width: 420, height: 480)
     }
@@ -4182,10 +4326,19 @@ private struct CanvasNodePicker: View {
 private struct CanvasAssetPicker: View {
     @Bindable var model: AppModel
     @Binding var isPresented: Bool
+    @State private var filter = ""
+
+    private var shownAssets: [AssetDTO] {
+        let words = AppModel.filterWords(filter)
+        guard !words.isEmpty else { return model.assets }
+        return model.assets.filter {
+            AppModel.matches(words, in: [$0.name, $0.kind, $0.folder])
+        }
+    }
 
     var body: some View {
         NavigationStack {
-            List(model.assets) { asset in
+            List(shownAssets) { asset in
                 Button {
                     model.addCanvasNode(kind: .asset, target: asset.id,
                                         at: model.canvasWorldPoint(
@@ -4208,6 +4361,8 @@ private struct CanvasAssetPicker: View {
                 .buttonStyle(.plain)
             }
             .navigationTitle(String(localized: "Assets"))
+            .searchable(text: $filter,
+                        prompt: String(localized: "Filter by name or kind"))
         }
         .frame(width: 420, height: 480)
     }

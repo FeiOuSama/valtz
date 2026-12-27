@@ -351,6 +351,73 @@ struct CanvasVisibilityTests {
                     == ["g2", "g1"],
               "results map to their producer and upstream lineage is traceable")
 
+        // Archived runs stay attributable after a reset: history results
+        // follow the current run, de-duplicated and in run order.
+        check(CanvasRunHistory.allResults(
+                current: ["new"], prior: [
+                    CanvasRunRecord(assets: ["old", "shared"],
+                                    primary: "old"),
+                    CanvasRunRecord(assets: ["shared", "older"],
+                                    primary: nil),
+                ]) == ["new", "old", "shared", "older"]
+                && CanvasRunHistory.allResults(current: [], prior: [])
+                    .isEmpty,
+              "run history preserves prior batch results after reset")
+
+        // Core atlas edges are authoritative: a result op carrying a
+        // generate node maps to its generation card, and made edges
+        // appear only when the result card is visible.
+        let atlasNodes = [
+            CanvasAtlasNode(id: "a:prompt", asset: "prompt",
+                            generateID: nil, into: nil),
+            CanvasAtlasNode(id: "a:ref", asset: "ref",
+                            generateID: nil, into: nil),
+            CanvasAtlasNode(id: "a:made", asset: "made",
+                            generateID: nil, into: nil),
+            CanvasAtlasNode(id: "r:made", asset: nil,
+                            generateID: "g1", into: "made"),
+            CanvasAtlasNode(id: "g:g2", asset: nil,
+                            generateID: "g2", into: nil),
+        ]
+        let atlasEdges = [
+            CanvasAtlasEdge(fromNode: "a:prompt", toNode: "r:made",
+                            kind: "input", role: "prompt", index: nil),
+            CanvasAtlasEdge(fromNode: "a:ref", toNode: "r:made",
+                            kind: "input", role: "reference", index: 0),
+            CanvasAtlasEdge(fromNode: "r:made", toNode: "a:made",
+                            kind: "made", role: nil, index: nil),
+            CanvasAtlasEdge(fromNode: "a:made", toNode: "g:g2",
+                            kind: "input", role: "reference", index: 0),
+        ]
+        let coreEdges = CanvasGraph.coreEdges(
+            nodes: atlasNodes, edges: atlasEdges,
+            generations: [
+                TestGeneration(id: "g1", refs: ["ref"], outputAsset: "made"),
+                TestGeneration(id: "g2", refs: ["made"]),
+            ],
+            visibleAssetIDs: ["prompt", "ref", "made"],
+            visibleGenerationIDs: ["g1", "g2"])
+        check(coreEdges.contains { $0.from == "asset:prompt"
+                && $0.to == "gen:g1" && $0.role == "prompt" }
+                && coreEdges.contains { $0.from == "asset:ref"
+                    && $0.to == "gen:g1" && $0.role == "reference" }
+                && coreEdges.contains { $0.from == "gen:g1"
+                    && $0.to == "asset:made" && $0.role == "made" }
+                && coreEdges.contains { $0.from == "asset:made"
+                    && $0.to == "gen:g2" && $0.role == "reference" },
+              "Core atlas input and made edges map to visible canvas cards")
+        let coreEdgesWithoutMade = CanvasGraph.coreEdges(
+            nodes: atlasNodes, edges: atlasEdges,
+            generations: [
+                TestGeneration(id: "g1", refs: ["ref"], outputAsset: "made"),
+                TestGeneration(id: "g2", refs: ["made"]),
+            ],
+            visibleAssetIDs: ["prompt", "ref"],
+            visibleGenerationIDs: ["g1", "g2"])
+        check(!coreEdgesWithoutMade.contains { $0.to == "asset:made" }
+                && !coreEdgesWithoutMade.contains { $0.from == "asset:made" },
+              "Core edges touching a hidden result card stay off the board")
+
         // Comparing the current settings with the last run's gives a concrete
         // quality/cost feedback loop before spending another generation.
         let runA = CanvasRunParams(promptAssetID: "p1", model: "m1",

@@ -1451,6 +1451,14 @@ Core::assets_json(const std::string& project_id) const
         j["link_state"] = chk.ok() ? project::to_str(chk->state) : "missing";
         j.erase("link");  // the bookmark is of no use to the UI
       }
+      if (auto subs = p->subjects_referencing(a.id); subs.ok() &&
+          !subs->empty()) {
+        Json ids = Json::array();
+        for (const auto& s : *subs) {
+          ids.push_back(s.str());
+        }
+        j["subjects"] = std::move(ids);
+      }
       // A text: its words -- a prompt's tags and all, and how much it
       // has made (once anything, it is kept as it is).
       if (a.kind == project::AssetKind::Text && head) {
@@ -1762,6 +1770,14 @@ Core::asset_op(const std::string& request_json)
     if (op == "rename") {
       auto st = c.rename_asset(*pid, *aid, name);
       return st.ok() ? ok() : err(st.error());
+    }
+    if (op == "refresh-link") {
+      auto* p = c.project(*pid);
+      if (!p) {
+        return err(make_error(Code::NotFound, msg::kProjectNotOpen));
+      }
+      auto r = p->refresh_link(*aid);
+      return r.ok() ? ok() : err(r.error());
     }
     if (op == "attach-beats") {
       // A sound's or a clip's beats (DESIGN §4v): {"beats"} -- a beats
@@ -2186,6 +2202,7 @@ Core::run_asset_operation(const std::string& request_json)
     req.layer = jget<std::string>(*j, "layer", "");
     req.model = jget<std::string>(*j, "model", "auto");
     req.options = jget(*j, "options", Json::object());
+    req.key = jget<std::string>(*j, "key", "");
     auto r = _impl->ctl->run_asset_operation(std::move(req));
     if (!r.ok()) {
       return err(r.error());
