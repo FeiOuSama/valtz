@@ -479,13 +479,15 @@ TEST(agent, the_cloud_backend_speaks_to_a_server)
     agent::CloudConfig cfg{
         "openai-compatible", "local-model",
         std::format("http://127.0.0.1:{}/v1/", server.port()), 1000};
-    auto backend = agent::make_cloud_backend(cfg, "");
+    // 空密钥会触发系统钥匙串读取；本机模拟服务只使用测试密钥。
+    auto backend = agent::make_cloud_backend(cfg, "local-test-key");
     std::atomic<bool> cancel{false};
     auto r = backend->turn(conversation(), tool_list(), {}, cancel);
     REQUIRE_OK(r);
     CHECK(r->calls.size() == 1);
-    CHECK(server.request().find("POST /v1/chat/completions") !=
-          std::string::npos);
+    const std::string req = server.request();
+    CHECK(req.find("POST /v1/chat/completions") != std::string::npos);
+    CHECK(req.find("Bearer local-test-key") != std::string::npos);
   }
   {
     const std::string body =

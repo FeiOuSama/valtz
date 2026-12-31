@@ -425,7 +425,8 @@ Controller::drop_unmade_batch_(JobId job)
   }
   for (const auto& id : all) {
     auto a = p->asset(id);
-    if (a.ok() && a->head == 0 && p->remove_asset(id).ok()) {
+    if (a.ok() && a->head == 0 &&
+        p->remove_asset(id, is_scratch(*a) ? job : JobId{}).ok()) {
       post_("assets.changed", job, {{"project", rec->project},
                                     {"asset", id},
                                     {"reason", "removed"}});
@@ -456,7 +457,7 @@ Controller::drop_unmade_scratch_(JobId job)
   for (const auto& id : all) {
     auto a = p->asset(id);
     if (a.ok() && a->head == 0 && has_tag(*a, kScratchTag) &&
-        p->remove_asset(id).ok()) {
+        p->remove_asset(id, job).ok()) {
       post_("assets.changed", job, {{"project", rec->project},
                                     {"asset", id},
                                     {"reason", "removed"}});

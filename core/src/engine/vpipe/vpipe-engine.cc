@@ -1525,6 +1525,12 @@ private:
   memory_sentence_(const Json& m)
   {
     const Json r = jget(m, "refusal", Json::object());
+    if (jget<std::string>(r, "stage", "") == "memory-guard") {
+      return std::format("Cannot start even with one streaming slot: {} ({:.1f} GiB, limit {:.1f} GiB)",
+                         jget<std::string>(r, "reason", "memory budget"),
+                         jget<double>(r, "need", 0) / (1ULL << 30),
+                         jget<double>(r, "limit", 0) / (1ULL << 30));
+    }
     auto gb = [](std::uint64_t b) {
       return std::format("{:.1f} GB", static_cast<double>(b) / (1 << 30));
     };
@@ -3185,6 +3191,11 @@ private:
     }
     if (auto st = _session->launch_pipeline(h); st.code != 0) {
       unload_(h, lane);
+      if (Json m = memory_refusal_(reports_from); !m.is_null()) {
+        std::string why = memory_sentence_(m);
+        fail_(q, Code::OutOfMemory, std::move(why), {{"memory", std::move(m)}});
+        return;
+      }
       // vpipe::to_str(Status) is declared in vpipe/status.h but not
       // defined in libvpipe; report the numeric code.
       fail_(q, Code::Engine, std::format("vpipe launch failed (status {})",

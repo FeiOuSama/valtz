@@ -336,11 +336,11 @@ TEST(ext, catalog_takes_a_contribution)
   REQUIRE(f->members.size() == 1);
   CHECK(f->members[0].label == "v1");
   CHECK((cat->auto_order("image", "generate") ==
-         std::vector<std::string>{"krea2-turbo", "qwen-image-2.1-turbo",
+         std::vector<std::string>{"moss-image-sft", "moss-image-base",
+                                  "krea2-turbo", "qwen-image-2.1-turbo",
                                   "qwen-image-2.1", "acme-v1",
                                   "z-image-turbo", "flux3-klein",
-                                  "flux2-klein-9b", "moss-image-sft",
-                                  "moss-image-base", "minimax-h3-image",
+                                  "flux2-klein-9b", "minimax-h3-image",
                                   "p-h3-image", "ideogram46-dev"}));
   REQUIRE(cat->skill("acme-t2i"));
   CHECK(*cat->skill("acme-t2i") == "Rewrite: {x}");

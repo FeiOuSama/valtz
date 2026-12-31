@@ -363,6 +363,54 @@ TEST(project, asset_references_close_the_whole_graph)
   CHECK(!p.remove_asset(src->id).ok());
 }
 
+TEST(project, unmade_scratch_removal_respects_other_references)
+{
+  auto pr = Project::create(test::temp_dir("proj") / "Batch.valtz", "Batch");
+  REQUIRE_OK(pr);
+  Project& p = **pr;
+  Asset slot;
+  slot.kind = AssetKind::Image;
+  slot.name = "pending";
+  slot.tags = {kScratchTag};
+  auto pending = p.add_asset(slot);
+  REQUIRE_OK(pending);
+  const AssetId id = pending->id;
+  const JobId job = JobId::make();
+  Recipe recipe;
+  recipe.op = "generate-image";
+  auto made = p.define_derived("made", AssetKind::Image, recipe);
+  REQUIRE_OK(made);
+  REQUIRE_OK(fake_build(p, made->id, "pixels"));
+  const Json run = {{"job", job.str()}, {"asset", id.str()},
+                    {"assets", {id.str(), made->id.str()}}};
+  const Json own = {{"id", "auto"}, {"recorded", true},
+                    {"started", run}, {"primary", id.str()}};
+  const Json other = {{"id", "draft"}, {"refs", {id.str()}}};
+  const Json both = Json::array({own, other});
+  REQUIRE_OK(p.set_generate_nodes(both));
+
+  // 其他节点仍使用占位资产时，自动记录也必须原样保留。
+  CHECK(p.remove_asset(id, job).code() == Code::Busy);
+  REQUIRE_OK(p.asset(id));
+  auto nodes = p.generate_nodes();
+  REQUIRE_OK(nodes);
+  CHECK(*nodes == both);
+
+  REQUIRE_OK(p.set_generate_nodes(Json::array({own})));
+  CHECK(p.remove_asset(id).code() == Code::Busy);
+  CHECK(p.remove_asset(id, JobId::make()).code() == Code::Busy);
+  REQUIRE_OK(p.remove_asset(id, job));
+  CHECK(p.asset(id).code() == Code::NotFound);
+  REQUIRE_OK(p.asset(made->id));
+  nodes = p.generate_nodes();
+  REQUIRE_OK(nodes);
+  REQUIRE(nodes->size() == 1);
+  const Json& kept = nodes->front();
+  CHECK(!kept.contains("primary"));
+  CHECK(kept["started"]["asset"] == made->id.str());
+  CHECK(kept["started"]["assets"] == Json::array({made->id.str()}));
+}
+
 // The generation history keeps its states by when they were -- not by
 // when they were written (a base is recorded with its result, but was
 // before it) -- and survives a reopen whole.

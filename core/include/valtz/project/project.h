@@ -226,7 +226,8 @@ public:
   // The asset gone from the project: its record, its versions, its
   // recipe's edges -- and the blobs no other version or history state
   // holds. Refused while another asset is built from it.
-  Status remove_asset(AssetId);
+  // 任务收尾时，未生成的临时结果可连同该任务自己的自动记录一起移除。
+  Status remove_asset(AssetId, JobId unmade_scratch = {});
 
   // What the project has written, as its database counts it
   // (db::Env::revision): unchanged, so is every record -- an asset list
@@ -393,6 +394,8 @@ private:
   Status open_dbs_();
   Result<std::uint32_t> append_version_(db::Txn&, Asset&, AssetVersion&);
   Result<std::optional<Asset>> get_asset_(const db::Txn&, AssetId) const;
+  Result<std::vector<AssetReference>>
+  asset_references_(const db::Txn&, AssetId) const;
   // Its record written, a markup's objects moved in and back, not copied.
   Status put_asset_(db::Txn&, Asset&) const;
   Result<std::string> unique_name_(const db::Txn&, std::string_view name,

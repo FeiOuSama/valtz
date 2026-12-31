@@ -3407,6 +3407,8 @@ build_video(const JobSpec& job, const std::optional<RefImage>& first,
     g.audio_is_source = true;
     g.audio_start = guide->start_s;
     g.audio_duration = static_cast<double>(frames) / fps;
+  } else if (jget(vp, "silent", false)) {
+    g.audio_part.clear();
   } else {
     // The soundtrack (32 kHz stereo for H3), as a 16-bit WAV.
     stages.push_back(stage("audio-vae-decode", "audio-vae-decode",

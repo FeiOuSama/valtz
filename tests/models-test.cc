@@ -331,6 +331,20 @@ TEST(models, capability_resolution)
   }
 }
 
+TEST(models, magi2_full_install)
+{
+  auto c = Catalog::builtin();
+  REQUIRE_OK(c);
+  const auto* model = c->find("magi2-full");
+  REQUIRE(model);
+  const char* root = std::getenv("VALTZ_TEST_MAGI2_ROOT");
+  if (!root) SKIP("set VALTZ_TEST_MAGI2_ROOT to the models folder");
+  ModelStore store({std::filesystem::path(root)});
+  auto info = store.info(*model);
+  CHECK(info.state == InstallState::Installed);
+  CHECK(std::filesystem::equivalent(info.dir,std::filesystem::path(root)/model->hf_path));
+}
+
 TEST(models, partial_download_is_not_installed)
 {
   auto c = Catalog::builtin();
@@ -351,17 +365,18 @@ TEST(models, auto_order_is_catalog_data)
   auto c = Catalog::builtin();
   REQUIRE_OK(c);
   CHECK((c->auto_order("image", "generate") ==
-         std::vector<std::string>{"krea2-turbo", "qwen-image-2.1-turbo",
+         std::vector<std::string>{"moss-image-sft", "moss-image-base",
+                                  "krea2-turbo", "qwen-image-2.1-turbo",
                                   "qwen-image-2.1", "z-image-turbo",
                                   "flux3-klein", "flux2-klein-9b",
-                                  "moss-image-sft", "moss-image-base",
                                   "minimax-h3-image", "p-h3-image",
                                   "ideogram46-dev"}));
   CHECK((c->auto_order("image", "edit") ==
-         std::vector<std::string>{"qwen-image-2.1", "qwen-image-2.1-turbo",
-                                  "flux3-klein", "flux2-klein-9b",
-                                  "fibo2-edit-turbo", "minimax-h3-image",
-                                  "p-h3-image", "ideogram46-dev"}));
+         std::vector<std::string>{"qwen-image-2.1", "moss-image-sft",
+                                  "qwen-image-2.1-turbo", "flux3-klein",
+                                  "flux2-klein-9b", "fibo2-edit-turbo",
+                                  "minimax-h3-image", "p-h3-image",
+                                  "ideogram46-dev"}));
   // A clip from words: FL2VA, the trained route; else Ref2VA from the
   // prompt alone (vpipe's prompt-only request); MAGI-2-preview last, far
   // slower.
@@ -3735,7 +3750,10 @@ TEST(models, moss_image_offers_its_steps_guidance_and_shift)
     REQUIRE(m);
     CHECK(m->family == "moss-image");
     CHECK(m->has(Capability::TextToImage));
-    CHECK(!m->has(Capability::ImageEdit));
+    // SFT is Auto's default for both: it edits (with the Edit LoRA); Base
+    // stays text-to-image only.
+    CHECK(m->has(Capability::ImageEdit) ==
+          (std::string_view(id) == "moss-image-sft"));
     CHECK(m->hf_path.starts_with("OpenMOSS-Team/MOSS-Image-"));
     // Streamed, as the other DiTs: no larger Mac asked for.
     CHECK(m->min_ram_gb == 16);
@@ -3770,6 +3788,11 @@ TEST(models, moss_image_offers_its_steps_guidance_and_shift)
                                        {"shift", 4.0}});
     CHECK(moved["guidance_scale"] == 5.0 && moved["shift"] == 4.0);
   }
+  const ModelEntry* edit_lora = c->find("moss-image-edit-lora");
+  REQUIRE(edit_lora);
+  CHECK(edit_lora->family == "moss-image" && edit_lora->role == "lora");
+  CHECK(edit_lora->hf_path == "chinoll/Moss-Image-Edit");
+  CHECK(edit_lora->file == "adapter_model.safetensors");
   bool listed = false;
   for (const auto& f : c->families()) {
     listed = listed || f.id == "moss-image";

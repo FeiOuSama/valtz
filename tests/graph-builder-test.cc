@@ -5870,6 +5870,27 @@ TEST(graph_builder, minimax_h3_clip_ends_on_a_picture)
 // to the conditioner (port 3) and VAE-encoded onto port 5; past 544 on
 // the short side, the preview made at 512 and refined to the size asked
 // (floored to 16) at 25 fps.
+TEST(graph_builder, magi2_full_direct_video)
+{
+  JobSpec j = job_for("magi2-full", kOpGenerateVideo);
+  j.params = {{"prompt", "一叶红帆穿过水墨群山"}, {"seed", 42}};
+  auto g = vp::build_video(j, std::nullopt);
+  REQUIRE_OK(g);
+  const auto* gen = find_stage(g->spec, "generate-video");
+  REQUIRE(gen);
+  CHECK(src_of(gen,0)=="diffusion-conditioner");
+  CHECK(src_of(gen,9)=="magi2-model-config");
+  CHECK(jget(config_of(gen),"frames",0)==750);
+  CHECK(jget(config_of(gen),"fps",0.0)==25.0);
+  const auto cfg=config_of(find_stage(g->spec,"magi2-model-config"));
+  CHECK(jget(cfg,"audio_shift",0.0)==3.0);
+  CHECK(jget(cfg,"steps",0)==16);
+  CHECK(!cfg.contains("refine_width"));
+  CHECK(!find_stage(g->spec,"audio-vae-decode"));
+  CHECK(g->audio_part.empty());
+  CHECK(find_stage(g->spec,"save-video"));
+}
+
 TEST(graph_builder, magi2_makes_a_clip_and_refines_it_past_540p)
 {
   JobSpec j = job_for("magi2-preview", kOpGenerateVideo);

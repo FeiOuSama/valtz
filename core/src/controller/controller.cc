@@ -11584,6 +11584,17 @@ Controller::generate_image(GenerateImageRequest req)
   r.deterministic = false;
   r.params = {{"prompt", templated(*m, prompt)},
               {"seed", req.seed >= 0 ? req.seed : random_seed()}};
+  // An edit's own adapter (MOSS-Image's Edit LoRA): resolved with the
+  // recipe's other files, laid on the config beat's first slot.
+  if (edit) {
+    const std::string elora = jget<std::string>(
+        jget(jget(m->engine, "vpipe", Json::object()), "edit",
+             Json::object()),
+        "lora", "");
+    if (!elora.empty()) {
+      r.params["lora"] = elora;
+    }
+  }
   if (req.transparent) {
     VALTZ_ASSIGN(std::string wrapped, transparent_words(*m, prompt));
     r.params["prompt"] = templated(*m, std::move(wrapped));
@@ -17845,7 +17856,8 @@ Controller::on_build_event_(const engine::JobEvent& ev)
     // The node's started.asset was written at start, when the job had
     // no result yet: lay the finished asset on it, so the node's
     // preview shows the picture as soon as the job lands.
-    if (rec && !rec->asset.is_nil()) {
+    // 批次收尾可能已换掉未生成的首图，不能用原占位 ID 覆盖它。
+    if (rec && rec->companions.empty() && !rec->asset.is_nil()) {
       if (project::Project* p = project(rec->project)) {
         if (auto nodes = p->generate_nodes(); nodes.ok()) {
           bool changed = false;
@@ -17869,14 +17881,21 @@ Controller::on_build_event_(const engine::JobEvent& ev)
         // Those made: a batch's stopped pictures are gone.
         project::Project* p = project(rec->project);
         Json all = Json::array();
-        auto made = [&](AssetId id) { return p && p->asset(id).ok(); };
-        if (made(rec->asset)) {
-          all.push_back(rec->asset.str());
-        }
-        for (const auto& c : rec->companions) {
-          if (made(c.second)) {
-            all.push_back(c.second.str());
+        auto include_made = [&](AssetId id) {
+          if (p) {
+            if (auto a = p->asset(id); a.ok() && a->head != 0) {
+              all.push_back(id.str());
+            }
           }
+        };
+        include_made(rec->asset);
+        for (const auto& c : rec->companions) {
+          include_made(c.second);
+        }
+        if (all.empty()) {
+          d.erase("asset");
+        } else {
+          d["asset"] = all.front();
         }
         d["assets"] = std::move(all);
       }

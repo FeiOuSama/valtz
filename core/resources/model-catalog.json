@@ -100,20 +100,21 @@
  "auto": {
   "image": {
    "generate": [
+    "moss-image-sft",
+    "moss-image-base",
     "krea2-turbo",
     "qwen-image-2.1-turbo",
     "qwen-image-2.1",
     "z-image-turbo",
     "flux3-klein",
     "flux2-klein-9b",
-    "moss-image-sft",
-    "moss-image-base",
     "minimax-h3-image",
     "p-h3-image",
     "ideogram46-dev"
    ],
    "edit": [
     "qwen-image-2.1",
+    "moss-image-sft",
     "qwen-image-2.1-turbo",
     "flux3-klein",
     "flux2-klein-9b",
@@ -348,6 +349,10 @@
      "label": "MAGI-2-preview"
     },
     {
+     "model": "magi2-full",
+     "label": "MAGI-2 (W4A8, 482B)"
+    },
+    {
      "model": "taew2_2",
      "label": "TAE"
     }
@@ -485,16 +490,21 @@
    "id": "moss-image",
    "name": "MOSS-Image",
    "features": [
-    "image-gen"
+    "image-gen",
+    "image-edit"
    ],
    "members": [
     {
      "model": "moss-image-sft",
-     "label": "MOSS-Image SFT (5B)"
+     "label": "MOSS-Image SFT (5B, uncensored)"
     },
     {
      "model": "moss-image-base",
      "label": "MOSS-Image Base (5B)"
+    },
+    {
+     "model": "moss-image-edit-lora",
+     "label": "MOSS-Image Edit LoRA (chinoll, rank 64)"
     }
    ]
   },
@@ -3239,12 +3249,13 @@
     ]
    },
    "capabilities": [
-    "text-to-image"
+    "text-to-image",
+    "image-edit"
    ],
    "disk_gb": 27.2,
    "disk_measured": false,
    "min_ram_gb": 16,
-   "rank": 2,
+   "rank": 3,
    "preview_with": "taef2",
    "license": "apache-2.0",
    "engine": {
@@ -3305,6 +3316,12 @@
        "sol_tau": 0.0
       }
      },
+     "edit": {
+      "max_references": 4,
+      "reference_area": 1048576,
+      "reference_to_conditioner": false,
+      "lora": "moss-image-edit-lora"
+     },
      "options": [
       {
        "key": "guidance_scale",
@@ -3330,7 +3347,7 @@
      "generate": "moss-image"
     }
    },
-   "notes": "OpenMOSS's 5B single-stream DiT, fine-tuned from MOSS-Image Base for clearer text grouping and layout: text to image, words in the picture in English and Chinese (prompts in natural language, tags, or a JSON layout). 50 steps at CFG 3 against the empty prompt, two forwards a step (its block 22 skipped in the negative): Fine runs them, Med 30, Fast 18. Its text encoder is the full Qwen3.5-9B (16.8 GB, bf16); the model streams, so a 16 GB Mac runs it. Its VAE (FLUX.2's small decoder) and preview are FLUX.2's. Compressing packs its DiT (10.2 GB) at 8 or 4 bits (plain: its SITU feed-forward takes no AWQ); the encoder stays as published."
+   "notes": "OpenMOSS's 5B single-stream DiT, fine-tuned from MOSS-Image Base for clearer text grouping and layout: text to image, words in the picture in English and Chinese (prompts in natural language, tags, or a JSON layout). 50 steps at CFG 3 against the empty prompt, two forwards a step (its block 22 skipped in the negative): Fine runs them, Med 30, Fast 18. Its text encoder is the full Qwen3.5-9B (16.8 GB, bf16); the model streams, so a 16 GB Mac runs it. Its VAE (FLUX.2's small decoder) and preview are FLUX.2's. Compressing packs its DiT (10.2 GB) at 8 or 4 bits (plain: its SITU feed-forward takes no AWQ); the encoder stays as published. Uncensored: no safety checker, open weights, booru-style tags as well as captions. Edits run it with chinoll's Moss-Image-Edit rank-64 LoRA (moss-image-edit-lora, 1-4 references); vpipe's moss branch feeds every reference latent into the DiT sequence after the text rows."
   },
   {
    "id": "moss-image-base",
@@ -3444,6 +3461,29 @@
     }
    },
    "notes": "OpenMOSS's 5B single-stream DiT, the pretrained checkpoint SFT is fine-tuned from: the same network, sampler and files but its weights. 50 steps at CFG 3 against the empty prompt, two forwards a step: Fine runs them, Med 30, Fast 18. Its text encoder is the full Qwen3.5-9B (16.8 GB, bf16); the model streams, so a 16 GB Mac runs it. Compressing packs its DiT (10.2 GB); the encoder stays as published."
+  },
+  {
+   "id": "moss-image-edit-lora",
+   "name": "MOSS-Image Edit LoRA",
+   "family": "moss-image",
+   "role": "lora",
+   "hf_path": "chinoll/Moss-Image-Edit",
+   "check": {
+    "tensors": [
+     "lora"
+    ]
+   },
+   "file": "adapter_model.safetensors",
+   "beside": [
+    "adapter_config.json"
+   ],
+   "capabilities": [],
+   "disk_gb": 0.3,
+   "disk_measured": true,
+   "min_ram_gb": 16,
+   "rank": 0,
+   "license": "apache-2.0",
+   "notes": "chinoll's rank-64 edit adapter on OpenMOSS-Team/MOSS-Image-SFT: instruction-based edits from 1-4 reference pictures, keeping face, hair, pose and framing. The uncensored SFT base is unchanged, so edits carry no safety checker either; attach it in vpipe's first moss-image-lora slot under MOSS-Image SFT."
   },
   {
    "id": "flux2-klein-9b",
@@ -9945,6 +9985,80 @@
        "note": "The refine's CFG (2: its own); 1 runs one forward a step"
       }
      ]
+    }
+   }
+  },
+  {
+   "id": "magi2-full",
+   "name": "MAGI-2 (W4A8)",
+   "family": "magi2",
+   "role": "video",
+   "hf_path": "mesmertech/MAGI-2-W4A8-ConvRot",
+   "preview_with": "taew2_2",
+   "check": {
+    "files": [
+     "model.safetensors.index.json",
+     "audio_latent_stats.safetensors",
+     "text_encoder/config.json",
+     "text_encoder/tokenizer.json",
+     "text_encoder/model.safetensors.index.json",
+     "turbo_vae/config.json",
+     "turbo_vae/model.safetensors",
+     "ear_vae/ear_vae_44k.pyt",
+     "vae/Wan2.2_VAE.pth"
+    ],
+    "scan": true
+   },
+   "capabilities": [
+    "text-to-video"
+   ],
+   "disk_gb": 334,
+   "disk_measured": false,
+   "min_ram_gb": 256,
+   "rank": 1,
+   "license": "other",
+   "prompting": {
+    "languages": [
+     "en",
+     "zh"
+    ]
+   },
+   "notes": "MAGI-2 482B W4A8-ConvRot. Local text-to-video, silent, 25 fps, up to 30 seconds. Streams experts from disk and expands them to BF16 on Metal. Requires Qwen3.5-27B and TurboVAED alongside the main checkpoint. MAGI Model Community License: non-commercial use only.",
+   "engine": {
+    "vpipe": {
+     "config_stage": "magi2-model-config",
+     "weights": false,
+     "silent": true,
+     "max_frames": 750,
+     "config": {
+      "steps": 16,
+      "shift": 7.0,
+      "audio_shift": 3.0,
+      "video_guidance": 1.0,
+      "audio_guidance": 1.0
+     },
+     "config_steps": true,
+     "config_shift": 7.0,
+     "conditioner": {"unload_when_idle": "always"},
+     "generate": {"unload_when_idle": "always"},
+     "defaults": {
+      "width": 896,
+      "height": 512,
+      "frames": 750,
+      "fps": 25,
+      "steps": 16
+     },
+     "align": 16,
+     "frame_grid": {
+      "step": 4,
+      "offset": 2
+     },
+     "steps_fixed": true,
+     "presets": {
+      "speed": {"steps": 16},
+      "balanced": {"steps": 16},
+      "quality": {"steps": 16}
+     }
     }
    }
   },

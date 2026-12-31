@@ -2458,7 +2458,7 @@ TEST(controller, a_scratch_generation_stopped_or_failed_leaves_nothing)
   Controller& ctl = **made;
   auto pid = ctl.create_project(root / "T.valtz", "scratch-end");
   REQUIRE_OK(pid);
-  auto ask = [&](const char* words, bool scratch) {
+  auto ask = [&](const char* words, bool scratch, int batch = 1) {
     GenerateImageRequest req;
     req.project = *pid;
     req.prompt = words;
@@ -2466,6 +2466,7 @@ TEST(controller, a_scratch_generation_stopped_or_failed_leaves_nothing)
     req.width = 64;
     req.height = 64;
     req.scratch = scratch;
+    req.batch = batch;
     return ctl.generate_image(req);
   };
   auto asset_of = [&](JobId j) -> AssetId {
@@ -2507,6 +2508,11 @@ TEST(controller, a_scratch_generation_stopped_or_failed_leaves_nothing)
   REQUIRE(there(ae));
   CHECK(ctl.project(*pid)->asset(ae)->head == 0);
   CHECK(ctl.tasks().empty());
+  auto nodes = ctl.project(*pid)->generate_nodes();
+  REQUIRE_OK(nodes);
+  REQUIRE(nodes->size() == 1);
+  CHECK((*nodes)[0]["started"]["job"] == edit->str());
+  CHECK((*nodes)[0]["started"]["asset"] == ae.str());
 
   // A scratch one made stays.
   auto ok = ask("a yellow tram", true);
@@ -2526,6 +2532,30 @@ TEST(controller, a_scratch_generation_stopped_or_failed_leaves_nothing)
   CHECK(there(asset_of(*ok)) && media(asset_of(*ok)));
   REQUIRE_OK(ctl.save_project_as(*pid, root / "T2.valtz"));
   CHECK(there(asset_of(*ok)) && media(asset_of(*ok)));
+
+  // 仅第二张生成成功，画布和完成事件都应指向它。
+  auto batch = ask("three posters", true, 3);
+  REQUIRE_OK(batch);
+  auto rec = ctl.jobs().get(*batch);
+  REQUIRE(rec && rec->companions.size() == 2);
+  const AssetId second = rec->companions[0].second;
+  engine->start(*batch);
+  engine->finish_outputs(*batch, {{"picture-1", px}});
+  CHECK(!there(rec->asset) && !there(rec->companions[1].second));
+  CHECK(media(second));
+  nodes = ctl.project(*pid)->generate_nodes();
+  REQUIRE_OK(nodes);
+  REQUIRE(!nodes->empty());
+  const Json started = nodes->back()["started"];
+  CHECK(started["job"] == batch->str());
+  CHECK(started["asset"] == second.str());
+  CHECK(started["assets"] == Json::array({second.str()}));
+  Event ev;
+  do {
+    REQUIRE(ctl.events().wait(ev, 0));
+  } while (ev.job != *batch || ev.kind != "job.finished");
+  CHECK(ev.data["asset"] == second.str());
+  CHECK(ev.data["assets"] == Json::array({second.str()}));
 }
 
 // Downloads run BESIDE the work (DESIGN §3a): while one downloads, a
@@ -6772,6 +6802,12 @@ TEST(controller, a_project_with_missing_files_opens_to_be_looked_at)
                              false));
   REQUIRE_OK(ctl.save_project(*pid));
   CHECK(jget(ctl.project_state(*pid), "missing_media", Json()).empty());
+  // 外链也有快照，不能靠目录遍历顺序挑选复制图片的文件。
+  auto version = ctl.project(*pid)->version(copied);
+  REQUIRE_OK(version);
+  REQUIRE(!version->blob.empty());
+  const auto blob = ctl.project(*pid)->blobs().saved_path_of(version->blob);
+  REQUIRE(fs::equivalent(blob.parent_path().parent_path(), pkg / "blobs"));
   REQUIRE_OK(ctl.close_project(*pid));
 
   // The original gone (moved, its bookmark would find it), the copied
@@ -6779,13 +6815,6 @@ TEST(controller, a_project_with_missing_files_opens_to_be_looked_at)
   fs::rename(root / "linked.png", root / "kept.png");
   REQUIRE(fs::copy_file(root / "kept.png", root / "away.png"));
   REQUIRE(fs::remove(root / "kept.png"));
-  fs::path blob;
-  for (const auto& f : fs::recursive_directory_iterator(pkg / "blobs")) {
-    if (f.is_regular_file()) {
-      blob = f.path();
-    }
-  }
-  REQUIRE(!blob.empty());
   REQUIRE(fs::remove(blob));
 
   auto again = ctl.open_project(pkg);
@@ -6795,7 +6824,10 @@ TEST(controller, a_project_with_missing_files_opens_to_be_looked_at)
   REQUIRE(missing.size() == 2);
   std::set<std::string> hows;
   for (const auto& m : missing) {
-    hows.insert(jget<std::string>(m, "how", ""));
+    const auto how = jget<std::string>(m, "how", "");
+    hows.insert(how);
+    CHECK(jget<std::string>(m, "asset", "") ==
+          (how == "blob" ? copied : linked).str());
   }
   CHECK((hows == std::set<std::string>{"original", "blob"}));
   for (const auto& m : missing) {
@@ -6827,8 +6859,10 @@ TEST(controller, a_project_with_missing_files_opens_to_be_looked_at)
   REQUIRE(fs::copy_file(root / "away.png", root / "linked.png"));
   wait_job(ctl.refresh_links(*again));
   CHECK(eventually([&] {
-    return jget(ctl.project_state(*again), "missing_media",
-                Json::array()).size() == 1;
+    const auto left = jget(ctl.project_state(*again), "missing_media",
+                           Json::array());
+    return left.size() == 1 && left[0]["asset"] == copied.str() &&
+           left[0]["how"] == "blob";
   }, 5));
 }
 

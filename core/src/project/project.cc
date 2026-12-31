@@ -1279,8 +1279,19 @@ Project::set_generate_nodes(const Json& nodes)
 Result<std::vector<Project::AssetReference>>
 Project::asset_references(AssetId id) const
 {
-  std::vector<Project::AssetReference> out;
+  std::vector<AssetReference> out;
   VALTZ_TRY(_env->read([&](db::Txn& txn) -> Status {
+    VALTZ_ASSIGN(out, asset_references_(txn, id));
+    return ok_status();
+  }));
+  return out;
+}
+
+Result<std::vector<Project::AssetReference>>
+Project::asset_references_(const db::Txn& txn, AssetId id) const
+{
+  std::vector<AssetReference> out;
+  {
     Status st;
     VALTZ_TRY(db::for_each_prefix(txn, _db.assets, {},
         [&](const db::Cursor::Entry& e) {
@@ -1318,14 +1329,16 @@ Project::asset_references(AssetId id) const
           }
           return true;
         }));
-    if (!st.ok()) {
-      return st;
-    }
+    VALTZ_TRY(st);
+  }
+  {
     VALTZ_ASSIGN(db::Cursor c, txn.cursor(_db.subject_refs));
     for (auto e = c.seek_exact(id_key(id)); e; e = c.next_dup()) {
       auto sid = id_from_bytes<SubjectId>(e->value);
       out.push_back({"subject", "", sid.str()});
     }
+  }
+  {
     auto mentions = [&](const Json& v) {
       return v.is_string() && v.get<std::string>() == id.str();
     };
@@ -1358,6 +1371,8 @@ Project::asset_references(AssetId id) const
         }
       }
     }
+  }
+  {
     Status hst;
     VALTZ_TRY(db::for_each_prefix(txn, _db.history, {},
         [&](const db::Cursor::Entry& e) {
@@ -1372,8 +1387,8 @@ Project::asset_references(AssetId id) const
           }
           return true;
         }));
-    return hst;
-  }));
+    VALTZ_TRY(hst);
+  }
   return out;
 }
 
@@ -1471,17 +1486,55 @@ Project::share_version(AssetId dst, AssetId src, std::uint32_t number,
   return out;
 }
 
-Status
-Project::remove_asset(AssetId id)
+namespace {
+
+// 只撤掉本次自动记录的占位结果。手工节点、其他任务和归档记录仍参与引用检查。
+bool
+forget_unmade_output(Json& nodes, JobId job, AssetId id)
 {
-  // One closed reference check: layers, subjects, generate nodes and
-  // scenes all block, not only recipe dependents.
-  VALTZ_ASSIGN(auto refs, asset_references(id));
-  for (const auto& r : refs) {
-    if (r.blocking) {
-      return make_error(Code::Busy, "asset is still referenced");
+  const std::string asset = id.str();
+  const std::string job_id = job.str();
+  for (auto n = nodes.begin(); n != nodes.end(); ++n) {
+    if (!jget(*n, "recorded", false)) {
+      continue;
     }
+    auto run = n->find("started");
+    if (run == n->end() || jget<std::string>(*run, "job", "") != job_id) {
+      continue;
+    }
+    const bool first = jget<std::string>(*run, "asset", "") == asset;
+    auto outputs = run->find("assets");
+    if (outputs != run->end() && outputs->is_array()) {
+      const auto end = std::remove(outputs->begin(), outputs->end(), asset);
+      if (end == outputs->end() && !first) {
+        continue;
+      }
+      outputs->erase(end, outputs->end());
+    } else if (!first) {
+      continue;
+    }
+    if (jget<std::string>(*n, "primary", "") == asset) {
+      n->erase("primary");
+    }
+    if (first) {
+      if (outputs != run->end() && outputs->is_array() && !outputs->empty()) {
+        (*run)["asset"] = outputs->front();
+      } else if (!jget(*n, "runs", Json::array()).empty()) {
+        n->erase("started");
+      } else {
+        nodes.erase(n);
+      }
+    }
+    return true;
   }
+  return false;
+}
+
+}  // namespace
+
+Status
+Project::remove_asset(AssetId id, JobId unmade_scratch)
+{
   std::vector<BlobRef> blobs;
   std::string name;
   std::string tags;
@@ -1489,6 +1542,25 @@ Project::remove_asset(AssetId id)
     VALTZ_ASSIGN(auto a, get_asset_(txn, id));
     if (!a) {
       return make_error(Code::NotFound, "no such asset");
+    }
+    if (!unmade_scratch.is_nil()) {
+      if (a->head != 0 ||
+          std::ranges::find(a->tags, kScratchTag) == a->tags.end()) {
+        return make_error(Code::Busy, "not an unmade scratch result");
+      }
+      const auto key = db::as_bytes("generate_nodes");
+      VALTZ_ASSIGN(auto nodes, get_cbor(txn, _db.meta, key));
+      if (nodes && nodes->is_array() &&
+          forget_unmade_output(*nodes, unmade_scratch, id)) {
+        VALTZ_TRY(put_cbor(txn, _db.meta, key, *nodes));
+      }
+    }
+    // 在同一事务内检查其余引用；若仍被使用，自动记录的修改也会回滚。
+    VALTZ_ASSIGN(auto refs, asset_references_(txn, id));
+    for (const auto& r : refs) {
+      if (r.blocking) {
+        return make_error(Code::Busy, "asset is still referenced");
+      }
     }
     name = a->name;
     for (const auto& t : a->tags) {
